@@ -205,7 +205,7 @@ function setConnectedUI(connected) {
 // rate - at 115200 baud SLCAN tops out ~500 frames/s and RAMN RX already uses most of it, so a
 // faster-emitting game can't build TX latency: we always ship the freshest values and drop
 // superseded ones. (The byte-level corruption this once worked around was an STM32L5 USB PMA
-// buffer-overlap bug in the RAMN firmware, since fixed - see RAMN_TOFIX.md; this stays as plain
+// buffer-overlap bug in the RAMN firmware, since fixed in the RAMN repo; this stays as plain
 // backpressure.) gs_usb is covered too (only the SLCAN sendCommand path was serialized before).
 //
 // THE UNIT IS EVERYTHING ONE ID CARRIED IN ONE TELEMETRY MESSAGE, never a single frame: a Fast

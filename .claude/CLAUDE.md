@@ -68,23 +68,14 @@ Other: `script-link.js` (live CAN I/O with scripts via `scripting/sloppycan_rela
   keyed by bus ids are capped (`FRAMES_MAX`, `J1939_PGN_MAX`, DroneCAN's reassembly caps).
 - **Drags use pointer events** (`pointerdown/move/up` + `pointercancel`) and `touch-action:none` on
   the handle: a finger drag never fires `mousemove`, so mouse-only drags are dead on Android.
-- **Flavored contract signals are packed by their flavor module, not `CAN_MAP`.** A module pushes
-  `{ flavor, signals, pack(t, slow) }` (+ optional `unpackable`, `onRequest`,
-  `carries` + `carriesFor(t)`, `reset()`) onto `window.carlitoFlavorPackers`; `carlito.js`'s `checkCanCoverage()` holds
-  `CAN_MAP` to the unflavored out signals and each packer to its flavor, and the smoke test fails
-  on an unpacked flavor. One carrier per signal: `carries` takes a CAN_MAP signal off the 0x52x
-  block for the vehicles `carriesFor(t)` names (truck / tractor: rpm in EEC1, lat / lon in VP …;
-  boat: heading in 127250, pitch / roll in 127257 …; drone: attitude in ahrs.Solution, lat / lon in Fix2 …;
-  plane: all of it in CANaerospace NODs).
-- **Inbound:** a module owning a contract "in" signal registers `{ name: () => value }` on
-  `window.carlitoUplinkSources` (one signal, one source) and **decodes that command off the bus**
-  via `window.carlitoUplinkDecoders`, into its own state. A decoder **skips frames from the
-  address its module transmits that message from**, or it would read its own echo (127237's
-  `nav_mode_actual`) back as the command. Periodic commands expire to the panel value; on-change
-  ones latch; a panel edit clears a bus value. `window.carlitoUplinkOverrides` is a *claim*
-  checked first, registered via `carlitoUplinkClaim(name, prio, fn)` (the precedence is listed in
-  `carlito-registry.js`), and an override **must return `undefined` when not in control**
-  (0 would mean "centred").
+- **Carlito registries** (shapes in `carlito-registry.js`, carriers per vehicle in `modules.md`):
+  flavored contract signals are packed by their flavor module on `carlitoFlavorPackers`, not
+  `CAN_MAP` (`checkCanCoverage()` + the smoke test enforce it). **One carrier per signal**:
+  `carriesFor(t)` takes a signal off the 0x52x block. Inbound: one `carlitoUplinkSources` entry
+  per "in" signal, decoded off the bus via `carlitoUplinkDecoders`; a decoder **skips frames from
+  its module's own transmit address** (else it reads its echo, e.g. 127237 `nav_mode_actual`).
+  Periodic commands expire to the panel value; on-change ones latch; a panel edit clears a bus
+  value. A `carlitoUplinkClaim` override **returns `undefined` when not in control** (0 = centred).
 - **Numbers come off a primary source, never a plan document or web summary:** DSDL files +
   pydronecan for DroneCAN; J1939-71 / J1939-81 / isobus.net for J1939 and ISOBUS. This has caught
   wrong tables more than once. ISO 11992-2 is paywalled: UN R13 Annexes 16/17 and EU 2015/68
