@@ -155,7 +155,6 @@ function xcpHexId(v) { return (v >>> 0).toString(16).toUpperCase(); }  // hex wi
 const xcpRelTs    = window.canRelTs;        // shared formatters (defined in sloppycan.js)
 const xcpHexBytes = window.canHexBytes;
 const xcpParseInt = window.canParseIntAuto;
-function xcpParseId(str, fallback) { const v = parseInt((str || '').replace(/^0x/i, ''), 16); return Number.isFinite(v) ? v : fallback; }
 
 // Live validation for the action-form fields: toggle .invalid (red) as the user types.
 // The real parse/clamp still happens at click time in xcpReadMemMta/xcpWriteMem (backstop).

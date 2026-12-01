@@ -214,7 +214,6 @@ const J1939_PGN_MAX = 2000;
 const J1939_PGN_ROWS = 500;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
-function j1939Hex(v, w = 2) { return '0x' + j1939H(v, w); }
 
 function j1939SaLabel(sa) {
   const c = j1939AddrMap.get(sa);
