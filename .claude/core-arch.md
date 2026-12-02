@@ -84,24 +84,28 @@ frameNotes:    Map<frameKey, string>   // survives clear
 
 `frameKey` is `"E:<id>"` (29-bit) or `"S:<id>"` (11-bit).
 
-## gs_usb transport
+## Transport selection and gs_usb framing
 
-The `connMode` global (`'serial'` | `'gsusb'`) selects the active transport; `'serial'` covers
-both Web Serial and the Android CDC path, `'gsusb'` is the binary WebUSB protocol. gs_usb reuses
+The monitor's `connMode` selects the transport. In `'serial'` mode, SLCAN lines travel over
+Web Serial or the Android USB CDC path. In `'socket'` mode, a WebSocket tunnel carries the same
+CR-terminated lines to a raw TCP SLCAN endpoint. The `'gsusb'` mode uses binary WebUSB transfers.
+gs_usb reuses
 `usbSerDev`/`usbSerIn`/`usbSerOut` for the device + bulk endpoints, so `disconnectSerial` and the
-`updateBusPauseBtn` connection check work unchanged. RX/TX/open/close branch on
-`connMode === 'gsusb'`; `sendCommand` (SLCAN text) is a no-op in gs_usb mode, so any new
-frame-TX path must branch like `txSendOne` and `isotpTxCan` do (pack a frame with
-`gsUsbPackFrame` → `transferOut`). Bitrate is mapped from the Speed dropdown (`getBitrateHz`) to a
+`updateBusPauseBtn` connection check work unchanged. For example, `txTransmitRaw` sends gs_usb
+frames with `gsUsbPackFrame` and `transferOut` and routes SLCAN through `slcanEncode` and
+`sendCommand`. Bitrate is mapped from the Speed dropdown (`getBitrateHz`) to a
 bit-timing struct (`gsCalcBitTiming`, ~87.5% sample point, clamped to the device's BT_CONST
 limits) and sent before MODE start. The Serial Terminal tab is hidden in gs_usb mode.
 
-**Wire-format quirk (classic CAN):** a gs_usb host frame is *variable length* - a 12-byte header
-(`echo_id`, `can_id`, `dlc`, `channel`, `flags`, `reserved`) + exactly `dlc` data bytes (no
-padding). So a frame on the wire is `12 + dlc` bytes, one frame per bulk-IN transfer. `gsUsbPump`
-must parse by actual length - assuming a fixed 20 bytes silently drops every frame with `dlc < 8`.
-RX frames carry `echo_id = 0xFFFFFFFF`; TX echoes carry the host's rotating echo id and are
-dropped. The reference adapter is a **RAMN** board (`RAMNV1/Middlewares/.../gs_usb/usbd_gs_usb.c`).
+On receive, `gsUsbPump` walks a bulk-IN transfer in `12 + dlc` byte strides. Each classic CAN
+frame starts with a 12-byte header (`echo_id`, `can_id`, `dlc`, `channel`, `flags`, `reserved`).
+A transfer can contain several frames. The pump reads only the payload bytes present and skips
+TX echoes. Bus RX frames carry `echo_id = 0xFFFFFFFF`.
+
+On transmit, `gsUsbPackFrame` builds a fixed 20-byte buffer with the same header, a rotating
+echo ID and eight bytes of zero-initialized payload space. The header carries the requested DLC,
+including for remote frames. The reference adapter is a **RAMN** board
+(`RAMNV1/Middlewares/.../gs_usb/usbd_gs_usb.c`).
 
 ## SLCAN protocol (text, CR-terminated)
 

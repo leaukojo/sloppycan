@@ -33,10 +33,11 @@ modified version of Carlito, you will need to serve it locally with Python:
 python -m http.server 8000 --bind 127.0.0.1      # then open http://localhost:8000/index.html
 ```
 
-By default, the Carlito tab loads the hosted **stable** build of
-[Carlito](https://github.com/leaukojo/carlito) (the promoted one, at
-<https://leaukojo.github.io/carlito/stable/>). The **stable | dev** selector in the Carlito window
-header switches to the dev channel (<https://leaukojo.github.io/carlito/dev/>); `?carlitoBuild=dev` does the same from a link.
+On first use, sloppyCAN pairs with the [dev build of Carlito](https://leaukojo.github.io/carlito/dev/)
+when the page path contains `/dev/`. Other paths default to the
+[stable build](https://leaukojo.github.io/carlito/stable/). The **stable | dev** selector in the
+Carlito window header remembers your choice. Use `?carlitoBuild=dev` or `?carlitoBuild=stable`
+to override that choice for a link.
 
 To point it at your own build instead (e.g. after modifying the game and re-exporting it), serve
 the folder holding your build alongside sloppyCAN and open it with a `carlitoUrl` query param:

@@ -111,7 +111,7 @@ jobs:
           mkdir -p ../site
           rsync -a ./ ../site/ \
             --exclude .git --exclude .github --exclude .claude \
-            --exclude .gitattributes \
+            --exclude /.codex/ --exclude /AGENTS.md --exclude .gitattributes \
             --exclude /AUDIT.md --exclude /audit --exclude /docs --exclude 'scripting/test_*.py'
 
       - name: Publish to gh-pages:/dev/

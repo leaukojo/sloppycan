@@ -5,11 +5,11 @@ Thanks for taking a look at sloppyCAN.
 ## Before you start
 
 - Read [`README.md`](../README.md) for what the app does and how to run it.
-- For architecture, wire formats, and data structures, see
-  [`.claude/core-arch.md`](../.claude/core-arch.md) and [`.claude/modules.md`](../.claude/modules.md).
-- There's no build step and no dependencies: `index.html` + `assets/sloppycan.css` + `js/sloppycan.js`
-  is the core; everything else is a bolt-on module (see [Contributing](../README.md#contributing) in
-  the README for the module list).
+- Open `index.html` directly to run the app. It has no build step. The core scripts are
+  `js/can-link.js`, `js/diag-parse.js` and `js/sloppycan.js`. The
+  [architecture notes](../.claude/core-arch.md) cover load order, wire formats and data structures.
+- To find a tab, packer or vehicle panel and see how it connects to the core, use the
+  [module guide](../.claude/modules.md).
 
 ## Reporting bugs / requesting features
 
