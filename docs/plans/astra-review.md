@@ -9,7 +9,7 @@ and Demo mode only. Keep hardware disconnected and leave live tunnels closed.
   and browser demos at this commit.
 - Rechecked with Node 24.22.3 and Python 3.12.14 available.
   `node --check js/sloppycan.js` and `node .github/scripts/static-checks.mjs`
-  passed. Subsystem review is pending.
+  passed.
 
 ## Review order
 
@@ -33,6 +33,17 @@ Follow the [core architecture](../../.claude/core-arch.md) and
 
 ## Findings
 
-For each confirmed issue, record the commit, file and function, minimal
-fixture or Demo steps, expected and observed results, impact and regression
-check. Keep unverified observations separate.
+### Transport and core at `2953ee8`
+
+- `js/can-link.js` · `parseSLCAN` counted `t8000`, `rFFF1`, `T200000000`
+  and `RFFFFFFFF8` as received frames. These IDs exceed their 11-bit or
+  29-bit range and entered the monitor under impossible keys. Reject each
+  as a parse error while accepting the maximum legal IDs.
+- `js/can-link.js` · `gsUsbPump` recorded four zero bytes for a padded
+  remote request with ID `0x123` and DLC 4. Keep the requested length and
+  an empty payload for both padded and header-only transfers.
+
+The transport check in `.github/scripts/smoke.mjs` covers both fixes, a
+split SLCAN line and recovery after a mocked serial write fails. A separate
+Demo reload check found an empty frame table and input buffer before
+traffic resumed on restart. Hardware behavior remains untested.

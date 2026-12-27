@@ -460,11 +460,11 @@ async function gsUsbPump() {
           const isRtr = !!(can_id & CAN_RTR_FLAG);
           const id    = can_id & (isExt ? CAN_EFF_MASK : CAN_SFF_MASK);
           const data = [];
-          for (let i = 0; i < n; i++) data.push(dv.getUint8(off + 12 + i));
+          if (!isRtr) for (let i = 0; i < n; i++) data.push(dv.getUint8(off + 12 + i));
           countRxFrame();
-          // Report dlc as the bytes actually present (n), not the raw header field, so a garbled
-          // or short transfer can't make downstream renderers/exporters read phantom bytes.
-          if (!paused) ingestFrame({ id, isExt, isRtr, dlc: n, data });
+          // RTR requests a length even when there are no bytes after the header.
+          // For data frames, report only the bytes actually present.
+          if (!paused) ingestFrame({ id, isExt, isRtr, dlc: isRtr ? Math.min(dlc, 8) : n, data });
         }
         if (dlc > 8) break;            // corrupt header - stride is untrustworthy, drop the rest
         off += 12 + dlc;
@@ -675,10 +675,10 @@ function parseSLCAN(line) {
       const isRtr = type === 'r';
       // Validate before parsing: bad ID/DLC or a short/garbage data field would otherwise
       // push NaN bytes into the frame model (rendered + exported). Drop as a parse error instead.
-      if (!isHexStr(idHex) || !(dlc >= 0 && dlc <= 8)) { parseErrors++; log(`raw(unparsed): ${escRawLine(line)}`, 'warn'); return; }
+      const id = parseInt(idHex, 16);
+      if (!isHexStr(idHex) || id > CAN_SFF_MASK || !(dlc >= 0 && dlc <= 8)) { parseErrors++; log(`raw(unparsed): ${escRawLine(line)}`, 'warn'); return; }
       const dataHex = isRtr ? '' : line.substring(5, 5 + dlc * 2);
       if (dataHex.length !== (isRtr ? 0 : dlc * 2) || !isHexStr(dataHex)) { parseErrors++; log(`raw(unparsed): ${escRawLine(line)}`, 'warn'); return; }
-      const id = parseInt(idHex, 16);
       const data = hexToBytes(dataHex);
       frame = { id, dlc, data, isRtr, isExt: false };
     } else if (type === 'T' || type === 'R') {
@@ -687,10 +687,10 @@ function parseSLCAN(line) {
       const idHex = line.substring(1, 9);
       const dlc = parseInt(line[9], 16);
       const isRtr = type === 'R';
-      if (!isHexStr(idHex) || !(dlc >= 0 && dlc <= 8)) { parseErrors++; log(`raw(unparsed): ${escRawLine(line)}`, 'warn'); return; }
+      const id = parseInt(idHex, 16);
+      if (!isHexStr(idHex) || id > CAN_EFF_MASK || !(dlc >= 0 && dlc <= 8)) { parseErrors++; log(`raw(unparsed): ${escRawLine(line)}`, 'warn'); return; }
       const dataHex = isRtr ? '' : line.substring(10, 10 + dlc * 2);
       if (dataHex.length !== (isRtr ? 0 : dlc * 2) || !isHexStr(dataHex)) { parseErrors++; log(`raw(unparsed): ${escRawLine(line)}`, 'warn'); return; }
-      const id = parseInt(idHex, 16);
       const data = hexToBytes(dataHex);
       frame = { id, dlc, data, isRtr, isExt: true };
     } else {

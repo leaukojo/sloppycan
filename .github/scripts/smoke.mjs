@@ -189,6 +189,56 @@ await page.evaluate(() => {
 });
 await runSelfTests(where);
 
+// Exercise the monitor's real frame table before the next page load discards the mocks.
+where = 'transport and core';
+await load('index.html');
+for (const issue of await page.evaluate(async () => {
+  const issues = [];
+  const errors = parseErrors, received = totalFrames;
+  dispatchSerialText('t7FF2A');
+  if (totalFrames !== received) issues.push('partial line counted');
+  dispatchSerialText('ABB\rt8000\rrFFF1\rT200000000\rRFFFFFFFF8\rR1FFFFFFF8\r');
+  if (parseErrors !== errors + 4 || totalFrames !== received + 2)
+    issues.push(`out-of-range IDs: ${parseErrors - errors} errors, ${totalFrames - received} received (expected 4, 2)`);
+  const std = frames.get('S:2047'), ext = frames.get('E:536870911');
+  if (std?.dlc !== 2 || std.data.join() !== '170,187' || !ext?.isRtr || ext.dlc !== 8 || ext.data.length)
+    issues.push('split data or extended remote frame decoded incorrectly');
+
+  // A remote request carries a DLC but no payload, even in a padded USB transfer.
+  for (const size of [20, 12]) {
+    const packet = new DataView(new ArrayBuffer(size));
+    packet.setUint32(0, 0xFFFFFFFF, true);
+    packet.setUint32(4, CAN_RTR_FLAG | 0x123, true);
+    packet.setUint8(8, 4);
+    connMode = 'gsusb';
+    usbSerDev = { async transferIn() { usbSerDev = null; return { status: 'ok', data: packet }; } };
+    await gsUsbPump();
+    const remote = frames.get('S:291');
+    if (remote?.count !== (size === 20 ? 1 : 2) || !remote.isRtr || remote.dlc !== 4 || remote.data.length)
+      issues.push(`USB remote frame (${size} bytes): DLC ${remote?.dlc}, data [${remote?.data}]`);
+  }
+
+  // A failed write must release its lock and leave the next queued command usable.
+  connMode = 'serial';
+  const writes = [];
+  let locked = false;
+  port = { writable: { getWriter() {
+    if (locked) throw new Error('writer still locked');
+    locked = true;
+    return {
+      async write(bytes) {
+        writes.push(new TextDecoder().decode(bytes));
+        if (writes.length === 1) throw new Error('mock failure');
+      },
+      releaseLock() { locked = false; },
+    };
+  } } };
+  const [first, second] = await Promise.allSettled([sendCommand('t1230'), sendCommand('r1234')]);
+  if (first.reason?.message !== 'mock failure' || second.status !== 'fulfilled' || locked ||
+      writes.join('') !== 't1230\rr1234\r') issues.push('serial queue failed to recover');
+  return issues;
+})) fail(where, issue);
+
 // ── 3. Demo traffic, one base traffic per fresh page ─────────────────────────
 const KINDS = ['ramn', 'j1939', 'iso11783', 'nmea2000', 'dronecan', 'canopen', 'chademo'];
 for (const kind of KINDS) {
