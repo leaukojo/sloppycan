@@ -152,6 +152,15 @@ function n2kDecodeField(def, data) {
 // = next 7 bytes at offset 6+(frameCounter-1)*7. Keyed by (pgn,sa,seqCounter).
 let n2kFastPacket = new Map(); // `${pgn}:${sa}:${seq}` → {total, bytes, frames, seen, ts}
 
+// Fixed offsets mean a short packet would leave a zero-filled hole. Copy only
+// complete chunks so a truncated retry cannot overwrite bytes already received.
+function j1939CopyChunk(bytes, offset, data, header = 1) {
+  const count = Math.min(8 - header, bytes.length - offset);
+  if (count <= 0 || data.length < header + count) return false;
+  for (let i = 0; i < count; i++) bytes[offset + i] = data[header + i];
+  return true;
+}
+
 function n2kFastPacketIngest(pgn, sa, da, data, ts) {
   if (data.length < 2) return;
   const seq = (data[0] >> 5) & 0x07;
@@ -161,8 +170,7 @@ function n2kFastPacketIngest(pgn, sa, da, data, ts) {
   if (frameCounter === 0) {
     const total = data[1];
     const bytes = new Uint8Array(total);
-    let n = 0;
-    for (let i = 2; i < 8 && i < data.length && n < total; i++) bytes[n++] = data[i];
+    if (!j1939CopyChunk(bytes, 0, data, 2)) { n2kFastPacket.delete(key); return; }
     // Total frames for full coverage: first frame carries 6 bytes, each continuation 7. Track a
     // seen-set (not a running byte count) so a duplicated/retransmitted frame can't over-count and
     // trip completion with a gap still present.
@@ -179,11 +187,8 @@ function n2kFastPacketIngest(pgn, sa, da, data, ts) {
     const sess = n2kFastPacket.get(key);
     if (!sess) return;
     const offset = 6 + (frameCounter - 1) * 7;
-    for (let i = 1; i < 8 && i < data.length; i++) {
-      const pos = offset + (i - 1);
-      if (pos < sess.total) sess.bytes[pos] = data[i];
-    }
-    if (frameCounter < sess.frames) sess.seen.add(frameCounter); // dedup retransmits; guard bogus idx
+    if (!j1939CopyChunk(sess.bytes, offset, data)) return;
+    sess.seen.add(frameCounter); // count each complete packet once
     sess.ts = ts;
     if (sess.seen.size >= sess.frames) {
       n2kFastPacket.delete(key);
@@ -300,13 +305,8 @@ function j1939TpIngestDT(parsed, data, ts) {
   if (seqNum < 1) return;    // 0 is no packet: pkt -1 would pass the guard below and count toward completion
   const pkt    = seqNum - 1; // 0-based packet index
   const offset = pkt * 7;
-  for (let i = 1; i < 8 && i < data.length; i++) {
-    const pos = offset + (i - 1);
-    if (pos < sess.totalBytes) sess.data[pos] = data[i];
-  }
-  if (pkt < sess.totalPkts) sess.seenPkts.add(pkt); // track coverage (dedups duplicates/retransmits)
-                                                    // rather than counting; a lost middle packet
-                                                    // can't falsely complete via an over-count
+  if (!j1939CopyChunk(sess.data, offset, data)) return;
+  sess.seenPkts.add(pkt); // count each complete packet once
   sess.ts = ts;   // refresh activity time so the idle-eviction below is a true inactivity timeout
 
   if (sess.seenPkts.size >= sess.totalPkts) {
@@ -358,13 +358,8 @@ function isoEtpIngestDT(parsed, data, ts) {
   if (seq < 1) return;   // 0 is no packet (it would land on the previous window's last one)
   const pkt = sess.dpoOffset + seq - 1; // absolute 0-based packet index
   const byteOffset = pkt * 7;
-  for (let i = 1; i < 8 && i < data.length; i++) {
-    const pos = byteOffset + (i - 1);
-    if (pos < sess.totalBytes) sess.data[pos] = data[i];
-  }
-  if (pkt < sess.totalPkts) sess.seenPkts.add(pkt); // track full coverage (dedups + order-independent)
-                          // rather than completing on last-byte-write, which a lost middle packet would
-                          // falsely trip; guard the index so a bogus pkt can't inflate size and complete
+  if (!j1939CopyChunk(sess.data, byteOffset, data)) return;
+  sess.seenPkts.add(pkt); // count each complete packet once
   sess.ts = ts;
   if (sess.seenPkts.size >= sess.totalPkts) { // every packet received - reassembly complete
     isoEtpSessions.delete(key);
@@ -871,6 +866,8 @@ function j1939Clear() {
   j1939DmMap.clear();
   j1939Log = [];
   j1939TpSessions.clear();
+  isoEtpSessions.clear();
+  n2kFastPacket.clear();
   j1939ReqLast = null;
   const rq = document.getElementById('j1939ReqStatus');
   if (rq) rq.textContent = rq.title = '';

@@ -47,3 +47,26 @@ The transport check in `.github/scripts/smoke.mjs` covers both fixes, a
 split SLCAN line and recovery after a mocked serial write fails. A separate
 Demo reload check found an empty frame table and input buffer before
 traffic resumed on restart. Hardware behavior remains untested.
+
+### Diagnostics and protocols at `a142ce8`
+
+Synthetic browser fixtures in `.github/scripts/smoke.mjs` reproduced these
+failures on the baseline and passed after the receive-side fixes.
+
+- `js/sloppycan.js` · `isotpDecodePci` accepted a single frame declaring
+  three bytes with only one present, a first frame missing its length byte,
+  and a consecutive frame without data. Ignore these before they can finish
+  a request or advance its sequence. Tests cover normal and extended
+  addressing, sequence errors and a valid pending response.
+- `js/j1939.js` · TP, ISOBUS ETP and NMEA 2000 Fast Packet counted short
+  chunks as complete. A nine-byte TP message with only bytes 1, 8 and 9
+  arrived with six invented zeros. Check each chunk before copying or
+  counting it. A complete retransmission now restores all nine bytes.
+  `j1939Clear` also drops partial ETP and Fast Packet messages so late
+  fragments cannot finish a transfer from before Clear.
+- `js/dronecan-core.js` · `dcFeedFrame` accepted a multi-frame start with
+  the toggle bit set. Count the toggle error and discard the partial
+  transfer for that key. A clean restart passes CRC validation.
+
+The fixtures also check the existing ETP and DroneCAN transfer size caps.
+No generated contracts or golden frames changed.

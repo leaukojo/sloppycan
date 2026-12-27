@@ -3390,7 +3390,7 @@ function isotpCancelAll() {
 // Called from ingestFrame() for every received CAN frame. Fast early-exit when
 // there is no pending request, so there is no performance impact on normal use.
 // Decode the ISO-TP PCI of a received frame into a structured descriptor (pure; no state).
-// Returns null if the frame is too short for the addressing mode, else { kind, off, … } where
+// Returns null for a truncated address or data frame, else { kind, off, … } where
 // kind ∈ 'sf' | 'ff' | 'cf' | 'fc' | 'unknown'. Shared by physical + functional RX.
 function isotpDecodePci(d, addrMode) {
   const off = addrMode === 'extended' ? 1 : 0;
@@ -3398,10 +3398,12 @@ function isotpDecodePci(d, addrMode) {
   const pciHi = (d[off] >> 4) & 0x0F;
   if (pciHi === 0) {
     const len     = d[off] & 0x0F;
+    if (d.length < off + 1 + len) return null;
     const payload = d.slice(off + 1, off + 1 + len);
     // NRC 0x78 - ResponsePending
     return { kind: 'sf', off, payload, pending: payload.length >= 3 && payload[0] === 0x7F && payload[2] === 0x78 };
   }
+  if ((pciHi === 1 || pciHi === 2) && d.length < off + 2) return null;
   if (pciHi === 1) return { kind: 'ff', off, totalLen: ((d[off] & 0x0F) << 8) | d[off + 1], data: [...d.slice(off + 2)] };
   if (pciHi === 2) return { kind: 'cf', off, seq: d[off] & 0x0F, data: d.slice(off + 1) };
   if (pciHi === 3) return { kind: 'fc', off, fs: d[off] & 0x0F, bs: d[off + 1], stmin: d[off + 2] }; // bs/stmin undefined on a short FC → caller falls back to cfg

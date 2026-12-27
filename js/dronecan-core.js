@@ -1016,6 +1016,7 @@ function dcFeedFrame(st, id, data) {
   // rather than reassembling something nobody sent.
   if (h.kind === 'anon') { st.err.orphan++; return null; }
   if (sot) {                                          // first frame of a multi-frame transfer
+    if (tog) { st.err.toggle++; st.asm.delete(key); return null; }
     st.asm.set(key, { tid, expect: 1, bytes: chunk, frames: 1, ts: now,
       max: dcSigFor(h) ? DC_MAX_XFER_BYTES : DC_MAX_UNKNOWN_XFER_BYTES });
     return null;

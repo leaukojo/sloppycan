@@ -239,6 +239,75 @@ for (const issue of await page.evaluate(async () => {
   return issues;
 })) fail(where, issue);
 
+where = 'protocol reassembly';
+await load('index.html');
+for (const issue of await page.evaluate(() => {
+  const issues = [];
+  for (const mode of ['normal', 'extended']) {
+    const decode = bytes => isotpDecodePci(mode === 'extended' ? [0x12, ...bytes] : bytes, mode);
+    for (const bytes of [[3, 0x62], [0x10], [0x21]]) {
+      if (decode(bytes)) issues.push(mode + ' ISO-TP accepted truncated data ' + bytes);
+    }
+    if (!decode([3, 0x7F, 0x22, 0x78, 0]).pending) issues.push(mode + ' lost ResponsePending');
+    const state = { ...decode([0x10, 8, 1, 2, 3, 4, 5]), seqExpected: 1, cfRxCount: 0 };
+    if (isotpAppendCf(state, decode([0x22, 6])) !== 'seqError' ||
+        isotpAppendCf(state, decode([0x21, 6, 7, 8])) !== 'complete' || state.data.join('') !== '12345678')
+      issues.push(mode + ' ISO-TP sequence handling');
+  }
+
+  // A bad start must discard the old transfer and cannot seed a new one.
+  const rx = dcNewRxState();
+  const parts = dcTransfer(DC_MSGS[1034], 14, Array(14).fill(1), 5);
+  const feed = f => dcFeedFrame(rx, f.id, f.data);
+  feed(parts[0]);
+  const bad = parts[0].data.slice();
+  bad[bad.length - 1] |= 0x20;
+  dcFeedFrame(rx, parts[0].id, bad);
+  const rest = parts.slice(1).map(feed);
+  if (rx.asm.size || rx.err.toggle !== 1 || rest.some(Boolean))
+    issues.push('DroneCAN accepted a start with toggle set');
+  if (!parts.map(feed).at(-1)?.crcOk || rx.asm.size) issues.push('DroneCAN failed to restart');
+
+  feed(parts[0]);
+  for (let i = 0; i < Math.ceil(DC_MAX_XFER_BYTES / 7); i++)
+    feed({ id: parts[0].id, data: [0, 0, 0, 0, 0, 0, 0, i % 2 ? 5 : 0x25] });
+  if (rx.asm.size || rx.err.oversize !== 1) issues.push('DroneCAN transfer limit');
+
+  // Capture completed PGNs on this disposable page before any decoding.
+  const outputs = [];
+  j1939DispatchPGN = (pgn, sa, da, bytes) => outputs.push(bytes.join(''));
+  const addr = { sa: 1, da: 255 }, now = Date.now();
+  for (const [name, cm, dt, header] of [
+    ['TP', j1939TpIngestCM, j1939TpIngestDT, [0x20, 9, 0, 2, 255]],
+    ['ETP', isoEtpIngestCM, isoEtpIngestDT, [0x14, 9, 0, 0, 0]],
+  ]) {
+    const start = () => cm(addr, [...header, 0, 0xF0, 0], now);
+    const send = data => dt(addr, data, now);
+    start();
+    send([1, 1]); send([2, 8, 9]);
+    if (outputs.length) issues.push(name + ' dispatched incomplete bytes: ' + outputs.pop());
+    send([1, 1, 2, 3, 4, 5, 6, 7]);
+    if (outputs.pop() !== '123456789') issues.push(name + ' failed retransmission');
+    start();
+    send([1, 1, 2, 3, 4, 5, 6, 7]);
+    j1939Clear();
+    send([2, 8, 9]);
+    if (outputs.length) issues.push(name + ' survived clear: ' + outputs.pop());
+  }
+  isoEtpIngestCM(addr, [0x14, 1, 0, 4, 0, 0, 0xF0, 0], now); // 256 KiB + 1
+  if (isoEtpSessions.size) issues.push('ETP transfer limit');
+  const fast = data => n2kFastPacketIngest(129029, 1, 255, data, now);
+  fast([0, 9, 1, 2, 3, 4, 5, 6]); fast([1, 7]);
+  if (outputs.length) issues.push('Fast Packet dispatched incomplete bytes: ' + outputs.pop());
+  fast([1, 7, 8, 9]);
+  if (outputs.pop() !== '123456789') issues.push('Fast Packet failed retransmission');
+  fast([0, 4, 1]);
+  if (outputs.length) issues.push('Fast Packet accepted short start: ' + outputs.pop());
+  fast([0, 9, 1, 2, 3, 4, 5, 6]); j1939Clear(); fast([1, 7, 8, 9]);
+  if (outputs.length) issues.push('Fast Packet survived clear: ' + outputs.pop());
+  return issues;
+})) fail(where, issue);
+
 // ── 3. Demo traffic, one base traffic per fresh page ─────────────────────────
 const KINDS = ['ramn', 'j1939', 'iso11783', 'nmea2000', 'dronecan', 'canopen', 'chademo'];
 for (const kind of KINDS) {
