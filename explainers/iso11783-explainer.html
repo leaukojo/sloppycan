@@ -160,152 +160,138 @@ td.mono, th.mono { font-family: var(--mono); }
 <main>
 <div class="prose">
 
-  <h1>ISO 11783 (ISOBUS)</h1>
+  <h1>ISOBUS · How far did the tractor go?</h1>
   <p class="lede">
-    ISOBUS is the standard a tractor and its implements speak to each other: a planter,
-    sprayer, baler or harvester plugs into the same connector and is driven from one
-    in-cab display. Under the hood it is <strong>J1939 with an agricultural dictionary</strong>,
-    the same 29-bit CAN framing, the same PGN/source-address structure, the same ISO address
-    claim. ISO 11783 adds an ag PGN set, a Virtual Terminal and Task Controller, and one
-    extra transport for very large messages, the <strong>Extended Transport
-    Protocol (ETP)</strong>.
+    A model tractor is pulling a seed drill, a machine that plants seeds in rows.
+    Its wheels turn enough to cover two metres each second. A sensor looking at
+    the ground says the tractor moves only a metre and a half each second.
+    Could both readings be right? All the examples here are invented.
   </p>
 
-  <h2>J1939 at the Wire Level</h2>
+  <h2>Why does a seed drill care?</h2>
   <p>
-    Every ISOBUS frame is a standard CAN 2.0B frame with a 29-bit extended identifier,
-    split the way J1939 does it: priority, data page, PDU format, PDU specific,
-    source address. The <strong>PGN</strong> (Parameter Group Number) says <em>what</em> the
-    message is. sloppyCAN reuses its J1939 ID parser verbatim and swaps in the ISOBUS
-    dictionary in the <strong>ISOBUS</strong> tab.
+    Picture a tyre turning in soft mud. It can spin while the tractor barely
+    moves. Counting turns and multiplying by the distance round the tyre gives
+    a <strong>wheel-based speed</strong>. A sensor that tracks the soil passing
+    underneath measures <strong>ground-based speed</strong>. Slip can make them
+    different. Measurement errors can also cause a difference.
   </p>
-  <p>
-    Because the data link is identical, <strong>standard J1939 Transport Protocol</strong>
-    (TP.CM&nbsp;<code>0xEC00</code> / TP.DT&nbsp;<code>0xEB00</code>) still applies: most
-    multi-frame ISOBUS messages up to 1785 bytes use ordinary TP. ISOBUS mode keeps those
-    handlers active; only <em>larger</em> transfers switch to ETP. A tractor also emits plain
-    J1939 engine and vehicle-speed PGNs, so the ISOBUS dictionary includes the entire J1939
-    set plus the ag PGNs below.
-  </p>
-  <div class="note">
-    The bus runs at <strong>250 kbit/s</strong>. Set the header <strong>Speed</strong>
-    dropdown to 250k before connecting to a real implement bus. sloppyCAN does not change it
-    for you.
-  </div>
+  <details class="card">
+    <summary>Our drill drops ten seeds per metre in one row. How many should it drop in ten seconds?</summary>
+    <p>At a steady 1.5 metres per second the tractor covers 15 metres of field.
+    That calls for 150 seeds. Going by the wheels would give 20 metres and
+    200 seeds. Those extra 50 seeds would crowd the same strip of soil.</p>
+  </details>
 
-  <h2>Agricultural PGNs</h2>
+  <h2>How can the drill tell the readings apart?</h2>
   <p>
-    ISO 11783-7 defines the tractor/machine messages; -10 the Task Controller; -6 the Virtual
-    Terminal. sloppyCAN decodes the high-value, byte-aligned ones and labels the rest:
-  </p>
-  <table>
-    <thead><tr><th>PGN</th><th>Name</th><th>Decoded</th></tr></thead>
-    <tbody>
-      <tr><td class="mono">65096 / 65097</td><td>Wheel- / Ground-Based Speed &amp; Distance</td><td>speed (m/s), distance (m), direction</td></tr>
-      <tr><td class="mono">65091 / 65092</td><td>Primary / Secondary PTO Output Shaft</td><td>shaft speed + setpoint (rpm), engaged</td></tr>
-      <tr><td class="mono">65093 / 65094</td><td>Primary / Secondary Hitch Status</td><td>position (%), in-work, nominal lower link force (%), draft (N)</td></tr>
-      <tr><td class="mono">65256</td><td>Vehicle Direction / Speed</td><td>compass bearing, navigation speed, pitch, altitude</td></tr>
-      <tr><td class="mono">52224</td><td>Task Controller Process Data</td><td>command, element, DDI, value</td></tr>
-      <tr><td class="mono">58880 / 59136</td><td>Virtual Terminal ↔ ECU</td><td>VT function byte (labelled)</td></tr>
-    </tbody>
-  </table>
-  <p>
-    The <strong>Task Controller</strong> message packs a 4-bit command, a 12-bit element
-    number, a 16-bit <strong>DDI</strong> (Data Dictionary Identifier, what variable this
-    is, e.g. <em>actual application rate</em>) and a 32-bit signed value into 8 bytes.
-    The <strong>Virtual Terminal</strong> object pool (the screens, soft keys and dials the
-    operator sees) is a deep protocol of its own; sloppyCAN labels the VT function byte but
-    does not render object pools.
-  </p>
-
-  <h2>ETP, the New Transport</h2>
-  <p>
-    Standard J1939 TP caps a message at <strong>1785 bytes</strong> (255 packets × 7). ISOBUS
-    object pools and large Task-Controller transfers blow past that, so ISO 11783-3 defines
-    the <strong>Extended Transport Protocol</strong>, which uses two dedicated PGNs:
-    <strong>ETP.CM</strong> (connection management) on <code>0xC800</code> and
-    <strong>ETP.DT</strong> (data) on <code>0xC700</code>.
-  </p>
-  <p>
-    The control flow mirrors TP: RTS announces the size, CTS clears packets, DT carries the
-    data, EOMA acknowledges. ETP adds one extra message, the
-    <strong>Data Packet Offset (DPO)</strong>.
-  </p>
-  <table>
-    <thead><tr><th>Ctrl</th><th>Message</th><th>Carries</th></tr></thead>
-    <tbody>
-      <tr><td class="mono">0x14</td><td>RTS: Request To Send</td><td>total size (32-bit), PGN</td></tr>
-      <tr><td class="mono">0x15</td><td>CTS: Clear To Send</td><td>num packets, next packet #</td></tr>
-      <tr><td class="mono">0x16</td><td>DPO: Data Packet Offset</td><td>num packets, <strong>packet offset</strong>, PGN</td></tr>
-      <tr><td class="mono">0x17</td><td>EOMA: End Of Message Ack</td><td>total size</td></tr>
-      <tr><td class="mono">0xFF</td><td>Abort</td><td>-</td></tr>
-    </tbody>
-  </table>
-
-  <div class="lane">ETP.DT frame (PGN 0xC700)</div>
-  <div class="frame">
-    <div class="cell hdr">SEQ<small>byte 0</small></div>
-    <div class="cell data">D<small>byte 1</small></div>
-    <div class="cell data">D</div><div class="cell data">D</div>
-    <div class="cell data">D</div><div class="cell data">D</div>
-    <div class="cell data">D</div>
-    <div class="cell data">D<small>byte 7</small></div>
-  </div>
-  <p>
-    In J1939 TP, data packet <em>N</em> always lands at byte offset
-    <code>(N − 1) × 7</code>: the sequence number indexes the whole message. In <strong>ETP
-    the sequence number is relative to the most recent DPO offset</strong>. The sender walks
-    the message in windows: it sends a DPO that says "the next packets start at packet offset
-    <em>K</em>", then DT packets numbered 1, 2, 3 … from <em>that</em> base. The real byte
-    position is:
+    <strong>ISOBUS</strong> is the name for a set of rules called ISO 11783.
+    A tractor and a tool attached to it (an <strong>implement</strong>) can
+    exchange small packets called frames over a shared network called CAN.
+    A frame’s 29-bit identifier contains the sender’s address and a
+    <strong>Parameter Group Number</strong> (PGN). The group tells us
+    which layout to use for the data.
   </p>
   <div class="card">
-    <p style="margin-bottom:0"><code>byteOffset = (dpoOffset + seq − 1) × 7</code></p>
+    <p><strong>65096 · Wheel-based speed and distance</strong></p>
+    <div class="frame">
+      <div class="cell hdr">D0<small>speed</small></div>
+      <div class="cell hdr">07<small>speed</small></div>
+      <div class="cell data">A0<small>distance</small></div>
+      <div class="cell data">86<small>distance</small></div>
+      <div class="cell data">01<small>distance</small></div>
+      <div class="cell data">00<small>distance</small></div>
+      <div class="cell">FF<small>time</small></div>
+      <div class="cell len">FD<small>states</small></div>
+    </div>
+    <p><strong>65097 · Ground-based speed and distance</strong></p>
+    <p><code>DC 05 FF FF FF FF FF FD</code></p>
   </div>
   <p>
-    Decode it as <code>(seq − 1) × 7</code> like TP and every window after the first lands in
-    the wrong place. sloppyCAN tracks the current DPO offset per session and applies it to
-    each DT packet. Reassembled ETP messages get an <strong>ETP</strong> badge in the PGN
-    Monitor and Frame Log. The reassembly buffer is capped at 256 KB and stale sessions are
-    dropped after ~2 s of silence.
+    Each pair of symbols is a byte. Both layouts put speed in the first
+    two bytes, with the smaller units first. Each step counts one millimetre
+    per second. A byte has 256 possible values, so a step in the second byte
+    is worth 256 in the first.
   </p>
-
-  <h2>Address Claim: Agricultural NAMEs</h2>
   <p>
-    Address claim works exactly as in J1939 (PGN <code>60928</code>, each device broadcasts a
-    64-bit NAME), but ISOBUS devices use <strong>industry group 2 (agriculture)</strong>, and
-    the device-class field (NAME bits 49–55) carries ag-specific classes. sloppyCAN's Address
-    Claim tab maps them: <strong>1</strong> Tractor, <strong>4</strong> Planter/Seeder,
-    <strong>5</strong> Fertilizer, <strong>6</strong> Sprayer, <strong>7</strong> Harvester,
-    and many more.
+    The numbers are in hexadecimal. The left digit counts sixteens, and
+    A to F stand for ten to fifteen. So <code>D0</code> is 13 × 16 = 208.
+    The wheels give 7 × 256 + 208 = 2,000 millimetres per second.
+    Divide by 1,000 to get <strong>2 metres per second</strong>.
+  </p>
+  <details class="card">
+    <summary>Can you recover the ground speed from DC 05?</summary>
+    <p>Hex DC is 13 × 16 + 12 = 220. So 5 × 256 + 220 = 1,500.
+    That gives <strong>1.5 metres per second</strong>. The group number
+    tells us this reading is about movement across the field.</p>
+  </details>
+  <p>
+    The next four wheel bytes count distance so far. Reading the biggest
+    units first gives hex <code>00 01 86 A0</code>, or 100,000 millimetres
+    (100 metres). The ground distance is unavailable here. The last byte
+    packs several answers together. Its last two bits, <code>01</code>,
+    mean forward in both messages.
   </p>
 
-  <h2>Worked Example: PGN 65096</h2>
-  <p>A single-frame TECU message. The 8 data bytes lay out as:</p>
-  <div class="frame">
-    <div class="cell data">SPD<small>byte 0–1</small></div>
-    <div class="cell data">SPD</div>
-    <div class="cell len">DST<small>byte 2–5</small></div>
-    <div class="cell len">DST</div><div class="cell len">DST</div><div class="cell len">DST</div>
-    <div class="cell">-<small>byte 6</small></div>
-    <div class="cell">DIR<small>byte 7</small></div>
-  </div>
+  <details class="card">
+    <summary>What changes in the identifier when the same tractor reports both speeds?</summary>
+    <p>Compare <code>0C FE 48 F0</code> and <code>0C FE 49 F0</code>.
+    The tractor computer has claimed address F0 by announcing its longer
+    identity, called a NAME. That last byte stays put. The group changes
+    from hex FE48 (65096) to FE49 (65097). That one step changes what
+    the speed means.</p>
+  </details>
+
+  <h2>How does one screen work with different tools?</h2>
+  <p>
+    A compatible implement can send the cab’s <strong>Universal Terminal</strong>
+    a description of its display, called an object pool. Think of a list
+    that says where to draw each button, label and gauge. The screen can
+    draw a seed counter today and a different tool’s gauges tomorrow.
+  </p>
+  <p>
+    A <strong>Task Controller</strong> can keep records of work or manage
+    a plan for a field. A process data message (PGN 52224) can identify
+    which part of the machine it concerns, which quantity it describes
+    and its value. The element number picks the part. A Data Dictionary
+    Identifier (DDI) picks the quantity. That prevents a seed count for one row being mistaken
+    for the total across all rows. The tractor, terminal and implement
+    need to support the functions the job uses. A matching plug alone
+    can’t tell you that.
+  </p>
+
+  <h2>How can a screen description fit through an eight-byte gap?</h2>
+  <p>
+    In the ordinary <a href="j1939-explainer.html" style="color:var(--blue)">J1939 transport protocol</a>,
+    one of eight bytes numbers each data packet from 1 to 255.
+    Seven bytes remain for the description. That gives 255 × 7 = 1,785 bytes.
+    Suppose our screen needs <strong>1,792 bytes</strong>. We need 256 packets.
+    What happens when the numbers run out?
+  </p>
+  <p>
+    The <strong>Extended Transport Protocol</strong> (ETP) sends packets in
+    batches to one receiver. The sender announces the size. The receiver
+    tells it how many packets it can accept next. For each batch the sender
+    supplies a <strong>Data Packet Offset</strong>, the number of packets
+    to skip from the start. Then numbering can begin at 1 again.
+  </p>
   <div class="card">
-    <p style="margin-bottom:8px"><strong>Payload:</strong> <code>D0 07 A0 86 01 00 FF FD</code></p>
-    <ul style="margin-bottom:0">
-      <li><strong>Wheel Speed</strong> = bytes 0–1 LE = <code>0x07D0</code> = 2000 × 0.001 m/s =
-        <strong>2.0 m/s</strong></li>
-      <li><strong>Wheel Distance</strong> = bytes 2–5 LE = <code>0x000186A0</code> = 100 000 ×
-        0.001 m = <strong>100 m</strong></li>
-      <li><strong>Direction</strong> = byte 7 bits 0–1 = <code>01</code> = <strong>Forward</strong> (the other three 2-bit
-      fields in byte 7 read <code>11</code>, not available)</li>
-    </ul>
+    <p>In our example, the first 200 packets fill 1,400 bytes. The next
+    batch has offset 200 and contains the remaining 56 packets.</p>
+    <p>Packet 1 in that batch follows 200 packets, so skip 200 × 7 = 1,400
+    bytes. Packet 2 follows 201 packets, so skip 1,407 bytes.
+    Ignoring the offset would overwrite the start of the screen.</p>
   </div>
-  <p>
-    That's exactly what the PGN Monitor shows when you run <strong>Demo</strong> with the
-    dropdown set to ISO 11783: tractor speed, PTO, hitch, a Task-Controller value, periodic
-    ag address claims, and (every few seconds) a 1792-byte ETP object-pool transfer so you
-    can watch ETP reassembly happen with no hardware attached.
+  <details class="card">
+    <summary>Where does the last packet go?</summary>
+    <p>There are 200 earlier packets plus 55 before packet 56 in this batch.
+    Skip 255 × 7 = 1,785 bytes. The last seven fill places 1,786 to 1,792 exactly.</p>
+  </details>
+  <p class="note">
+    sloppyCAN’s ISO 11783 view can put the pieces together and label the
+    terminal message. Drawing the implement’s screen is a separate job.
+    For another case where two speed readings can both be right, visit
+    <a href="nmea2000-explainer.html" style="color:var(--blue)">a boat on a moving river</a>.
   </p>
 
 </div>

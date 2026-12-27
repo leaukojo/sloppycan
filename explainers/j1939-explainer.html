@@ -326,10 +326,10 @@ main { flex: 1; overflow-y: auto; }
 <main>
   <div class="intro-strip">
     <div class="bar-inner">
-      A heavy-duty truck broadcasts its engine speed in a CAN frame with the 29-bit ID
-      <span style="font-family:var(--mono)">0CF00400</span>. Everything about that frame's meaning, who sent it,
-      what it carries, how urgent it is, lives inside that ID. Type any 29-bit ID and payload below and take
-      it apart. Hover any field or byte for what it means.
+      Can you tell how fast a lorry’s engine is turning from the label
+      <strong>0CF00400</strong>? The decoder below starts with an invented
+      message. Keep the label and change the fourth data byte from 68 to 70.
+      Watch the engine speed. Change it back to follow the puzzle below.
     </div>
   </div>
 
@@ -350,93 +350,106 @@ main { flex: 1; overflow-y: auto; }
   </div>
 
   <div class="bar-inner">
-    <div id="decodeOut"></div>
+    <div id="decodeOut" style="overflow-x:auto" tabindex="0" role="region" aria-label="Decoded message"></div>
 
     <div class="prose-section">
-      <h2>Reading the ID: the 29-bit split</h2>
+      <h2>How can one message feed several dials?</h2>
       <p>
-        Classic CAN gives an 11-bit identifier; the extended format gives 29. On a car those extra
-        bits are mostly unused. J1939 instead assigns every one of them a job, so the ID itself is a
-        small structured record. Take the running example <code>0CF00400</code> apart from the top:
+        Imagine a model lorry. The dashboard needs engine speed for a dial.
+        The gearbox computer needs it too. Both can listen to the same message
+        on the shared wires of a <strong>Controller Area Network</strong> (CAN).
+        Each small packet, called a frame, has an identifier (ID) and space for
+        data. <strong>SAE J1939</strong> gives the computers rules for reading both.
       </p>
       <p>
-        The top 3 bits are the priority. <code>0C</code> in the first hex digit pair is
-        <code>0000 1100</code> in binary, and the ID is only 29 bits wide, so the priority sits in
-        bits 28 to 26: <code>011</code>, priority 3. Lower wins arbitration, exactly as raw CAN IDs
-        do; 0 is the most urgent and 6 is the default for routine broadcasts.
-        Two single bits follow: the Extended Data Page (reserved, and 0 on a J1939 bus)
-        and the Data Page, which becomes bit 16 of the PGN (counting from 0). Then come three whole bytes:
-        PDU Format <code>F0</code>, PDU Specific <code>04</code>, and Source Address <code>00</code>.
-      </p>
-      <p>
-        The source address is the simplest of the three: it is the sender's claimed bus address,
-        and <code>00</code> is the standard address of Engine #1. Which leaves the two bytes in
-        the middle, and those are where the interesting rule lives.
+        The ID tells us which page of the message dictionary to open.
+        A <strong>Parameter Group Number</strong> (PGN) picks a layout.
+        Within that layout a <strong>Suspect Parameter Number</strong> (SPN)
+        names one item. Despite the word “suspect”, an ordinary measurement
+        can have an SPN even when everything is working.
       </p>
 
-      <h2>PDU1 vs PDU2: one byte, two jobs</h2>
+      <h2>Find 621 on the dial</h2>
       <p>
-        J1939 messages are named by their <strong>PGN</strong> (Parameter Group Number), and the
-        PGN comes out of the PDU Format and PDU Specific bytes. But the PDU Specific byte means two
-        different things depending on the PDU Format value, and the cutoff is 240 (<code>0xF0</code>):
+        Our ID points to group 61444, Electronic Engine Controller 1 (EEC1).
+        Its entry for engine speed, SPN 190, says to count from one and take
+        the fourth and fifth bytes. In <code>FF FF 7D 68 13 00 FF FF</code>
+        that gives <strong>68 13</strong>.
       </p>
       <p>
-        If PDU Format is below 240 (called PDU1), the message is addressed to one node: PDU Specific
-        is a destination address, and the PGN is just the PDU Format byte shifted up
-        (<code>PF &lt;&lt; 8</code>, low byte zero). If PDU Format is 240 or above (PDU2), there is
-        no destination, the frame is a broadcast for anyone who cares, and PDU Specific becomes a
-        Group Extension that is part of the PGN itself (<code>PF &lt;&lt; 8 | PS</code>).
+        A byte holds a number from 0 to 255. We write it with two hexadecimal
+        digits. In hex the left digit counts sixteens and the digits after
+        9 are A to F for ten to fifteen. So <code>68</code> means
+        6 × 16 + 8 = 104 and <code>13</code> means 1 × 16 + 3 = 19.
       </p>
       <p>
-        In <code>0CF00400</code>, PDU Format is <code>F0</code>, exactly at the cutoff, so this is
-        PDU2: broadcast, and the PGN is <code>0xF004</code>, decimal 61444. That number has a name
-        in SAE J1939-71: EEC1, Electronic Engine Controller 1, the message that carries engine
-        speed. No request needed, no destination, the engine just shouts it onto the bus every few
-        tens of milliseconds.
+        The smaller units arrive first. This order is called <strong>little-endian</strong>.
+        Each step of the second byte is worth 256 steps of the first, because
+        the first rolls back to zero after 255. We have 19 × 256 + 104 = 4,968 steps.
+        Each step is one eighth of a revolution per minute, so the dial reads
+        <strong>4,968 ÷ 8 = 621 rpm</strong>.
+      </p>
+      <details class="ex-card">
+        <summary>Why does changing 68 to 70 add just one rpm?</summary>
+        <p>Hex 70 is 112. That’s eight more than 104, so we gain eight eighths.
+        The dial now reads 622 rpm. The ID stayed the same.</p>
+      </details>
+      <p>
+        What if both speed bytes read <code>FF FF</code>? For this field
+        that means the reading is unavailable. A stopped engine could report
+        <code>00 00</code>, which really does mean zero. Always check the
+        field’s special values before doing the arithmetic.
+      </p>
+
+      <h2>How did the decoder find group 61444?</h2>
+      <p>
+        Split <code>0C F0 04 00</code> into four parts. The last part,
+        <code>00</code>, is our engine computer’s current address.
+        The middle parts, <code>F0 04</code>, give the group on this page.
+        Hex F0 is 240, so 240 × 256 + 4 = <strong>61444</strong>.
+      </p>
+      <p>
+        Why “on this page”? An extended CAN ID has 29 bits, each a zero or a one.
+        After the three full bytes on the right, five bits remain on the left.
+        In <code>0C</code> those five bits read <code>011 0 0</code>.
+        The first three give priority 3. If two such senders start together,
+        a lower priority number wins the first comparison. The last two bits
+        here are both zero. The data page bit (DP) adds 65,536 to the group
+        number when set to one. Keep it when reading the middle bytes.
+      </p>
+
+      <h2>When is 04 an address instead?</h2>
+      <p>
+        Look at the first middle byte, called PDU Format (PF). From
+        <code>F0</code> upwards, the next byte extends the group number.
+        This is <strong>PDU2</strong>. Anyone can use the reading.
+        Below <code>F0</code>, the next byte gives a destination instead.
+        This is <strong>PDU1</strong>. Use zero in its place when calculating
+        the group. That way the same question keeps its number whoever we ask.
       </p>
       <div class="ex-card">
-        <span class="ex-desc">A PDU1 counter-example: the <strong>Request PGN</strong> (59904,
-          PDU Format <code>EA</code>), sent by a tool at address <code>F9</code> <em>to</em> the
-          engine at <code>00</code>, asking it to send PGN 65260 (the VIN). The 3-byte payload is
-          the requested PGN, little-endian.</span>
+        <span class="ex-desc">Try <code>18 EA 00 F9</code>. Tester F9 asks
+        computer 00 for its vehicle identification number (VIN). EA is below F0,
+        so the request group is hex EA00 (59904). Its data <code>EC FE 00</code>
+        names the requested group, hex FEEC (65260), smallest units first.</span>
         <button class="ex-btn" onclick="loadExample('18EA00F9','EC FE 00')">Try it</button>
       </div>
       <p>
-        Note what changed in the decoder: with PDU Format below 240, the blue byte flipped from
-        "Group Extension" to "Destination", and the PGN's low byte went to zero. That one comparison
-        (PF &lt; 240) is the single most load-bearing rule in J1939 ID parsing.
+        Change the ID to <code>18EA04F9</code>. The destination changes to
+        04 and the group stays 59904. The special destination <code>FF</code>
+        addresses everyone. Even a PDU1 message can reach the whole group.
       </p>
 
-      <h2>SPNs: from bytes to physical values</h2>
+      <h2>Try a different scale</h2>
       <p>
-        Inside a PGN's 8 data bytes live <strong>SPNs</strong> (Suspect Parameter Numbers), the
-        individual signals. Each SPN has a fixed position, width, scale and offset, published in
-        J1939-71 (unlike a car's proprietary DBC, the dictionary is standard, which is why one
-        J1939 tool works across truck brands). Decode the running example's payload
-        <code>FF FF 7D 68 13 00 FF FF</code> by hand. J1939-71 counts data bytes from 1, and so
-        does this page:
-      </p>
-      <p>
-        Engine speed is SPN 190: bytes 4 and 5, 16 bits little-endian, 0.125 rpm per bit. Bytes 4
-        and 5 are <code>68 13</code>, so the raw value is <code>0x1368</code> = 4968, and
-        4968 × 0.125 = <strong>621 rpm</strong>. An idling diesel. Byte 3 is the actual engine
-        torque, one byte with a −125 offset: <code>0x7D</code> = 125, 125 − 125 = 0 % torque, which
-        is what idle should read.
-      </p>
-      <p>
-        And the <code>FF</code> bytes are not garbage. J1939-71 reserves the top of every SPN's range,
-        judged by the value's most significant byte: up to <code>FA</code> is a real value,
-        <code>FB</code> is a parameter-specific indicator, <code>FC</code>-<code>FD</code> are
-        reserved, <code>FE</code> means <em>error</em> and <code>FF</code> means <em>not
-        available</em> (so <code>0xFFxx</code> for a word). This ECU simply doesn't populate those
-        signals, and a decoder must show "n/a" rather than a nonsense value. The decoder above
-        greys them out for exactly that reason. A 2-bit status works the same way in miniature:
-        <code>00</code> off, <code>01</code> on, <code>10</code> error, <code>11</code> not available.
+        A scale tells us how big each step is. An offset tells us where to
+        start counting. Predict the readings below, then check the decoder.
       </p>
       <div class="ex-card">
-        <span class="ex-desc"><strong>Engine Temperature 1</strong> (PGN 65262): coolant at byte 1
-          with a −40 °C offset, so <code>5A</code> = 90 − 40 = 50 °C, and an oil temperature scaled
-          at 1/32 °C per bit with a −273 offset (yes, it counts from absolute zero).</span>
+        <span class="ex-desc"><strong>Engine Temperature 1</strong> (65262).
+        The coolant scale starts at −40 °C so a byte can represent temperatures
+        below freezing. Byte one is hex 5A, or 90 steps of one degree.
+        That gives 90 − 40 = 50 °C.</span>
         <button class="ex-btn" onclick="loadExample('18FEEE00','5A FF 40 25 FF FF FF FF')">Try it</button>
       </div>
       <div class="ex-card">
@@ -446,52 +459,44 @@ main { flex: 1; overflow-y: auto; }
         <button class="ex-btn" onclick="loadExample('18FEF100','FF 00 50 FF FF FF FF FF')">Try it</button>
       </div>
 
-      <h2>When 8 bytes aren't enough: the Transport Protocol</h2>
+      <h2>How can 17 characters fit into eight bytes?</h2>
       <p>
-        A VIN is 17 characters and a frame holds 8 bytes, so J1939 needs its own multi-frame layer
-        (it predates ISO-TP and works differently: the length and the carried PGN are announced in a
-        separate message rather than in a first-frame header). Two PGNs do all the work. <strong>TP.CM</strong>
-        (PGN 60416, PDU Format <code>EC</code>) manages the connection, and <strong>TP.DT</strong>
-        (PGN 60160, PDU Format <code>EB</code>) carries the data, 7 bytes per frame after a 1-byte
-        sequence number. That 7-byte stride caps a message at 255 packets × 7 = 1785 bytes.
+        They can’t fit into one classic CAN frame. The simulator below takes
+        17 made-up characters and adds a star to mark the end. That makes
+        18 bytes. The J1939 Transport Protocol (TP) puts a packet number in
+        the first byte of each data frame. That leaves seven places for text.
       </p>
+      <details class="ex-card">
+        <summary>How many frames will the simulator show, including the announcement?</summary>
+        <p>One announcement plus three data frames gives four. The data frames
+        carry 7 + 7 + 4 useful bytes. Three spare places in the last frame
+        are padded with FF. The announced length tells us where to stop.</p>
+      </details>
       <p>
-        For broadcasts there is no handshake at all. The sender transmits a single TP.CM with
-        control byte <code>0x20</code>, a <strong>BAM</strong> (Broadcast Announce Message), saying
-        "a message of this size and PGN is coming in this many packets", then streams the TP.DT
-        frames with 50 to 200 ms between them. Receivers reassemble or ignore; nobody replies.
-        Point-to-point transfers use the same TP.DT frames but wrap them in an RTS/CTS handshake
-        (control bytes <code>0x10</code>/<code>0x11</code>, closed by an End-of-Message ACK
-        <code>0x13</code>), which lets the receiver pace the sender the way ISO-TP flow control does.
+        The <strong>Broadcast Announce Message</strong> (BAM) gives the group,
+        length and packet count in a control frame (TP.CM). Numbered data
+        frames (TP.DT) follow. If we see packets 1 and 3 but miss 2, we know
+        there’s a gap. The broadcast has no reply step to ask for the missing
+        piece. In a transfer to one receiver, that receiver can tell the
+        sender how many packets to send next.
       </p>
-      <p>
-        Type a VIN below and watch the BAM sequence build. Hover the bytes: the TP.CM payload packs
-        the control byte, the total size (little-endian), the packet count, and the PGN being
-        carried (also little-endian, 3 bytes).
-      </p>
-
-      <div class="section-title">BAM simulator: send a VIN (PGN 65260)</div>
+      <div class="section-title">BAM simulator · invented text for the VIN group (65260)</div>
       <div class="config-row" style="margin-bottom:4px">
         <div class="config-group" style="flex:1;min-width:280px">
           <span class="toolbar-label">VIN text</span>
-          <input type="text" id="vinText" value="1XKWD49X1KJ211825" maxlength="60" style="flex:1;min-width:220px" oninput="bam()">
+          <input type="text" id="vinText" value="MODEL-LORRY-00001" maxlength="60" style="flex:1;min-width:220px" oninput="bam()">
         </div>
       </div>
-      <div id="bamOut"></div>
+      <div id="bamOut" style="overflow-x:auto" tabindex="0" role="region" aria-label="Simulated packets"></div>
 
-      <h2>Who's talking: addresses and the address claim</h2>
+      <h2>What if two computers want address 00?</h2>
       <p>
-        Every sender needs a source address, and J1939 hands them out two ways. Well-known
-        functions have fixed addresses from SAE J1939 (0 Engine #1, 3 Transmission #1, 11 Brakes - System Controller,
-        23 Instrument Cluster #1, and so on up through the standard list; 249 is the customary
-        service-tool address, 255 is the global broadcast destination, 254 the null address).
-        Everything else claims one at startup: the device broadcasts PGN 60928, Address Claimed,
-        whose 8-byte payload is a 64-bit NAME encoding who it is (manufacturer code, function,
-        industry group, a unique identity number). If two devices claim the same address, the one
-        with the numerically lower NAME wins and the loser must claim a different address or fall
-        silent. The result is plug-and-play addressing with no central allocator, which is why the
-        same standard scaled from trucks to <a href="nmea2000-explainer.html">boats (NMEA 2000)</a>
-        and <a href="iso11783-explainer.html">tractors (ISOBUS)</a>.
+        An address is a short label that saves space in every frame.
+        To claim it, a computer announces a longer identity called its
+        <strong>NAME</strong>. This 64-bit number includes the maker and
+        function. If two devices claim the same address, the lower NAME
+        wins. The other device must find another address if it can,
+        or stop ordinary transmissions. Even a preferred address needs a claim.
       </p>
       <div class="ex-card">
         <span class="ex-desc">An <strong>Address Claimed</strong> frame: PGN 60928 is PDU1, sent to
@@ -500,19 +505,14 @@ main { flex: 1; overflow-y: auto; }
         <button class="ex-btn" onclick="loadExample('18EEFF00','25 03 60 04 00 00 00 10')">Try it</button>
       </div>
 
-      <h2>Practical notes</h2>
+      <h2>Where else does this trick work?</h2>
       <p>
-        The classic J1939 bus runs at 250 kbit/s (J1939-14 later added a 500 kbit/s profile), so
-        set the speed before connecting a real adapter. In sloppyCAN, the J1939 tab does live
-        what this page does statically: it splits every 29-bit ID, names the PGN, decodes the
-        SPNs, reassembles TP transfers, and tracks address claims. The <strong>Demo</strong> button
-        generates J1939 traffic (engine, cruise-control, electrical and driver-demand groups plus an
-        engine address claim) so you can watch the PGN monitor with no hardware attached.
-      </p>
-      <p>
-        One honest caveat: the J1939-71 dictionary is huge, and this page decodes the same few dozen
-        parameter groups the app does (it loads the app's own table). An ID that parses cleanly but
-        shows "not in sloppyCAN's J1939 dictionary" is still a perfectly valid J1939 frame; the split and the PDU1/PDU2 rule apply to every 29-bit ID on the bus.
+        The decoder knows a selection of groups. A missing dictionary entry
+        means we need more information to interpret the data. The ID alone
+        can’t prove that a frame follows J1939. Look for the same way of
+        labelling messages on a <a href="iso11783-explainer.html">tractor</a>
+        and a <a href="nmea2000-explainer.html">boat</a>. Both have two useful
+        answers to the question “How fast are we moving?”
       </p>
     </div>
   </div>

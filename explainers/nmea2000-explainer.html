@@ -160,267 +160,165 @@ td.mono, th.mono { font-family: var(--mono); }
 <main>
 <div class="prose">
 
-  <h1>NMEA 2000</h1>
+  <h1>NMEA 2000 · One boat, two speeds</h1>
   <p class="lede">
-    NMEA 2000 (IEC 61162-3) is the network marine electronics speak: chartplotters,
-    GPS receivers, wind and depth sensors, engine gateways, battery monitors. Under the
-    hood it is <strong>J1939 with a marine dictionary</strong>, the same 29-bit CAN
-    framing, the same PGN/source-address structure, the same ISO address claim. Three
-    things differ: the message catalogue, the multi-frame transport (<strong>Fast
-    Packet</strong>), and how fields are packed.
+    Imagine a model boat passing a line of posts on a riverbank. A little
+    paddlewheel on the boat says 2 metres per second. A satellite receiver
+    says 3. Before you blame a broken instrument, watch a leaf floating past
+    the posts. It travels a metre each second in the same direction.
   </p>
 
-  <h2>It's J1939 at the wire level</h2>
+  <h2>What would you see from the bank?</h2>
   <p>
-    Every NMEA 2000 frame is a standard CAN 2.0B frame with a 29-bit extended identifier,
-    and the identifier is split exactly the way J1939 does it:
+    Suppose the boat heads straight downstream at a steady speed. In one
+    second it moves two metres through the water. The water itself moves
+    one metre past the bank. So the boat travels <strong>three metres
+    over the ground</strong>. Each instrument answered a different question.
   </p>
-  <table>
-    <thead><tr><th>Bits</th><th>Field</th><th>Meaning</th></tr></thead>
-    <tbody>
-      <tr><td class="mono">28–26</td><td>Priority</td><td>0 = highest</td></tr>
-      <tr><td class="mono">25–24</td><td>Reserved / Data Page</td><td>extends the PGN range</td></tr>
-      <tr><td class="mono">23–16</td><td>PDU Format (PF)</td><td>≥ 0xF0 → broadcast (PGN includes byte 15–8)</td></tr>
-      <tr><td class="mono">15–8</td><td>PDU Specific (PS)</td><td>destination addr (PF&lt;0xF0) or PGN low byte</td></tr>
-      <tr><td class="mono">7–0</td><td>Source Address</td><td>which device sent it</td></tr>
-    </tbody>
-  </table>
+  <details class="card">
+    <summary>Turn the boat round. How far upstream does it get in ten seconds?</summary>
+    <p>Each second the boat gains two metres against the water while the
+    river carries it one metre back. It gains one metre past the bank each
+    second, so it covers ten metres upstream.</p>
+  </details>
   <p>
-    The <strong>PGN</strong> (Parameter Group Number) identifies <em>what</em> the message
-    is, e.g. <code>127250</code> Vessel Heading, <code>130306</code> Wind Data. sloppyCAN
-    reuses its J1939 ID parser verbatim and just swaps in a marine PGN dictionary in the
-    <strong>NMEA 2000</strong> tab.
-  </p>
-  <div class="note">
-    The bus runs at <strong>250 kbit/s</strong>. Set the header <strong>Speed</strong>
-    dropdown to 250k before connecting to a real backbone. sloppyCAN does not change it
-    for you.
-  </div>
-
-  <h2>Fast Packet</h2>
-  <p>
-    A single CAN frame carries at most 8 data bytes. J1939 moves longer messages with its
-    Transport Protocol (TP.CM / TP.DT); NMEA 2000 does <em>not</em>. It uses
-    <strong>Fast Packet</strong>, which packs the sequencing into the data field of ordinary
-    frames of the same PGN. Whether a PGN is single-frame or Fast Packet is a fixed property
-    of that PGN (it's in the dictionary).
-  </p>
-  <p>
-    Byte 0 of every Fast Packet frame is a control byte: the top 3 bits are a
-    <strong>sequence counter</strong> (0–7, ties one logical message together) and the low
-    5 bits are a <strong>frame counter</strong> (the ordinal within the message).
+    Now point straight across the river. The current pushes sideways, so
+    adding or subtracting the two speeds won’t work. Draw two squares across
+    and one downstream. Join the start to the finish. The direction of that
+    diagonal is the <strong>course over ground</strong>. The direction the
+    bow (the front) points is the <strong>heading</strong>.
   </p>
 
-  <div class="lane">First frame (frame counter = 0)</div>
-  <div class="frame">
-    <div class="cell hdr">SC|0<small>byte 0</small></div>
-    <div class="cell len">LEN<small>byte 1</small></div>
-    <div class="cell data">D0<small>byte 2</small></div>
-    <div class="cell data">D1</div><div class="cell data">D2</div>
-    <div class="cell data">D3</div><div class="cell data">D4</div>
-    <div class="cell data">D5<small>byte 7</small></div>
-  </div>
-  <p style="font-size:13px;color:var(--text2)">
-    Byte 1 is the <strong>total payload length</strong>; bytes 2–7 carry the first
-    <strong>6</strong> payload bytes.
-  </p>
-
-  <div class="lane">Continuation frames (frame counter = 1, 2, 3 …)</div>
-  <div class="frame">
-    <div class="cell hdr">SC|n<small>byte 0</small></div>
-    <div class="cell data">D<small>byte 1</small></div>
-    <div class="cell data">D</div><div class="cell data">D</div>
-    <div class="cell data">D</div><div class="cell data">D</div>
-    <div class="cell data">D</div>
-    <div class="cell data">D<small>byte 7</small></div>
-  </div>
-  <p style="font-size:13px;color:var(--text2)">
-    Each continuation carries <strong>7</strong> payload bytes, placed at offset
-    <code>6 + (frameCounter − 1) × 7</code>. Collect frames until you have
-    <code>LEN</code> bytes, then decode the whole buffer as that PGN. A Fast Packet message
-    can be up to 223 bytes.
-  </p>
-  <div class="note">
-    sloppyCAN keys each reassembly slot by <code>(PGN, source, sequence)</code> and drops
-    a slot that makes no progress for ~1 s, so one lost middle frame can't wedge it. In the
-    PGN Monitor and Frame Log, reassembled messages get an <strong>FP</strong> badge.
-  </div>
-
-  <h2>Field encoding</h2>
+  <h2>How does the display know which speed to show?</h2>
   <p>
-    NMEA 2000 fields are little-endian and frequently <strong>bit-packed</strong>: a field
-    can be 2, 4 or 6 bits wide and start anywhere, not just on a byte boundary. (J1939 has
-    sub-byte fields too, mostly 2-bit states inside one byte, but N2K fields straddle byte
-    boundaries freely, so the marine decoder works in bit offsets.)
-    Each field has a resolution, an optional offset, and a unit; the all-ones value means
-    <em>data not available</em> and the next value down means <em>out of range</em>.
-  </p>
-  <table>
-    <thead><tr><th>Quantity</th><th>Resolution</th><th>Note</th></tr></thead>
-    <tbody>
-      <tr><td>Angle (heading, wind, COG)</td><td class="mono">0.0001 rad</td><td>shown in degrees</td></tr>
-      <tr><td>Temperature</td><td class="mono">0.01 K</td><td>shown in °C (−273.15)</td></tr>
-      <tr><td>Pressure</td><td class="mono">100 Pa</td><td>shown in kPa / hPa</td></tr>
-      <tr><td>Speed</td><td class="mono">0.01 m/s</td><td></td></tr>
-      <tr><td>Latitude / Longitude</td><td class="mono">1e-7 deg</td><td>32-bit signed (rapid)</td></tr>
-    </tbody>
-  </table>
-
-  <h2>Worked Example: 130306 Wind Data</h2>
-  <p>
-    Wind Data is a single-frame PGN. The 8 data bytes lay out as:
-  </p>
-  <div class="frame">
-    <div class="cell">SID<small>byte 0</small></div>
-    <div class="cell data">SPD<small>byte 1–2</small></div>
-    <div class="cell data">SPD</div>
-    <div class="cell data">ANG<small>byte 3–4</small></div>
-    <div class="cell data">ANG</div>
-    <div class="cell len">REF<small>byte 5</small></div>
-    <div class="cell">-<small>byte 6–7</small></div>
-    <div class="cell">-</div>
-  </div>
-  <div class="card">
-    <p style="margin-bottom:8px"><strong>Payload:</strong> <code>FF 4E 06 60 16 02 FF FF</code></p>
-    <ul style="margin-bottom:0">
-      <li><strong>Wind Speed</strong> = bytes 1–2 LE = <code>0x064E</code> = 1614 × 0.01 m/s =
-        <strong>16.14 m/s</strong></li>
-      <li><strong>Wind Angle</strong> = bytes 3–4 LE = <code>0x1660</code> = 5728 × 0.0001 rad =
-        0.5728 rad = <strong>32.8°</strong></li>
-      <li><strong>Reference</strong> = byte 5 low bits = <code>2</code> = <strong>Apparent</strong></li>
-    </ul>
-  </div>
-  <p>
-    That's exactly what the PGN Monitor shows when you run <strong>Demo</strong> with the
-    dropdown set to NMEA 2000. It streams heading, engine RPM, position, wind, and a
-    Fast-Packet engine-dynamic message so you can watch reassembly happen with no hardware
-    attached.
-  </p>
-
-  <h2>Worked Example: 127245 Rudder</h2>
-  <p>
-    Rudder is a single-frame PGN. sloppyCAN's own boat only ever has an applied position to
-    report, never a distinct commanded one, so the Direction Order and Angle Order fields stay
-    <em>not available</em> and only Position gets written:
-  </p>
-  <div class="frame">
-    <div class="cell">Inst<small>byte 0</small></div>
-    <div class="cell">Dir<small>byte 1</small></div>
-    <div class="cell">Ord<small>byte 2–3</small></div>
-    <div class="cell">Ord</div>
-    <div class="cell data">POS<small>byte 4–5</small></div>
-    <div class="cell data">POS</div>
-    <div class="cell">-<small>byte 6–7</small></div>
-    <div class="cell">-</div>
-  </div>
-  <div class="card">
-    <p style="margin-bottom:8px"><strong>Payload:</strong> <code>FF FF FF FF AF F1 FF FF</code></p>
-    <ul style="margin-bottom:0">
-      <li><strong>Position</strong> = bytes 4–5 LE = <code>0xF1AF</code> = a signed 16-bit
-        value, so subtract 65536: <code>61871 − 65536 = −3665</code> × 0.0001 rad =
-        −0.3665 rad = <strong>−21.0°</strong> (to port)</li>
-    </ul>
-  </div>
-  <p>
-    That −21° is exactly the contract's <code>rudder_actual</code> (−60%) converted through
-    <code>nmea2000.js</code>'s own hard-over constant — 35° of full throw — the one
-    percentage-to-degrees conversion this file declares, because PGN 127245 carries a real
-    angle and the contract's rudder signals are percentages.
-  </p>
-
-  <h2>Worked Example: 127237 Heading/Track Control</h2>
-  <p>
-    A 21-byte Fast Packet message (so it arrives as four CAN frames — the shape from the
-    Fast Packet section above). sloppyCAN's boat only ever fills two of its many fields: the
-    Steering Mode bits (which of the pilot's own two states it is in) and the
-    Heading-To-Steer, both of which double as the closest legal expression of the contract's
-    <code>nav_mode_actual</code> / <code>heading_target</code>. Every other field — the three
-    limit-exceeded flags and Override, Turn Mode, both rudder-order fields, the track and cross-track
-    limits — stays <em>not available</em>, because this boat runs heading-hold alone and has
-    no route, no cross-track error, and no distinct rudder order to publish.
+    <strong>NMEA 2000</strong> gives marine instruments rules for exchanging
+    messages on a shared network called CAN. Each small packet, or frame,
+    has a 29-bit identifier. As in
+    <a href="j1939-explainer.html" style="color:var(--blue)">J1939</a>,
+    part of that identifier gives the sender’s address. Another part
+    tells us which layout to use. Its number is the <strong>Parameter
+    Group Number</strong> (PGN).
   </p>
   <div class="card">
-    <p style="margin-bottom:8px">
-      <strong>Reassembled payload</strong> (byte 0 and bytes 2–4, 7–20 all <code>0xFF</code>):
-    </p>
-    <ul style="margin-bottom:0">
-      <li>byte 1, bits 0–2 = <code>0xFB</code> → low 3 bits <code>011</code> = <strong>3,
-        Heading Control Standalone</strong> — the pilot is actively holding a course</li>
-      <li>bytes 5–6 LE = <code>0x14 0xB8</code> = <code>0xB814</code> = 47124 × 0.0001 rad =
-        4.7124 rad = <strong>270.0°</strong>, the Heading-To-Steer</li>
-    </ul>
+    <p><strong>128259 · Speed</strong> can report how quickly water passes the hull.</p>
+    <p><strong>129026 · Course and speed over ground</strong> can tell us
+    which way the boat travels past the posts and how fast.</p>
+    <p><strong>127250 · Vessel heading</strong> tells us which way the bow points.</p>
   </div>
   <p>
-    In STANDBY the same two fields read <code>0</code> (Main Steering: the pilot is not steering) and the boat's
-    current heading — never a sentinel, because the contract wants a bus that engages the
-    pilot with no course of its own to capture whatever heading the boat is already on rather
-    than steer to an arbitrary bearing.
+    The same idea explains why a <a href="iso11783-explainer.html" style="color:var(--blue)">tractor has two speed readings</a>.
+    Always ask what the speed is measured against.
   </p>
 
-  <h2>Worked Example: 130577 Direction Data</h2>
+  <h2>Can the boat feel wind on a still day?</h2>
   <p>
-    A 14-byte Fast Packet message. Like the Heading/Track Control message above, most of its
-    fields (Data Mode, COG Reference, SID, COG, SOG, Heading, Speed Through Water) stay
-    <em>not available</em> — each already has its own dedicated PGN above with its own
-    source address, so repeating them here would be the same value published twice from two
-    different "instruments." Only Set and Drift, the tidal-current pair with no PGN of their
-    own elsewhere, get written:
+    Think of the air on your face as you cycle. Moving through still air
+    creates a breeze from ahead. A mast sensor feels this motion too.
+    The wind as felt on board is called <strong>apparent wind</strong>.
+    To work out the wind relative to the shore, we also need the boat’s
+    motion relative to the shore, including its direction.
+  </p>
+  <p>Here’s a separate invented reading for Wind Data (PGN 130306).</p>
+  <div class="frame">
+    <div class="cell">FF<small>ID</small></div>
+    <div class="cell data">F4<small>speed</small></div>
+    <div class="cell data">01<small>speed</small></div>
+    <div class="cell hdr">00<small>angle</small></div>
+    <div class="cell hdr">00<small>angle</small></div>
+    <div class="cell len">FA<small>reference</small></div>
+    <div class="cell">FF<small>spare</small></div>
+    <div class="cell">FF<small>spare</small></div>
+  </div>
+  <p>
+    Each pair of symbols is a byte written in hexadecimal. The left digit
+    counts sixteens and A to F mean ten to fifteen. So <code>F4</code> is
+    15 × 16 + 4 = 244. The speed comes smaller units first. The next byte
+    counts groups of 256 because a byte has 256 possible values.
+    That makes 244 + 256 = 500 steps of 0.01 metres per second,
+    or <strong>5 metres per second</strong>.
+  </p>
+  <p>
+    The angle is zero. But where is zero? The three rightmost bits of
+    <code>FA</code> give the reference. In binary the byte reads
+    <code>1111 1010</code>. The final <code>010</code> means 2, the code
+    for apparent wind. So zero means the wind is coming straight over
+    the bow. A north reference would give zero a different meaning.
+  </p>
+
+  <details class="card">
+    <summary>How does Wind Data get a group number as large as 130306?</summary>
+    <p>Take the invented ID <code>09 FD 02 01</code>. The last byte,
+    01, is the sender’s address. The middle bytes FD 02 give
+    253 × 256 + 2 = 64,770. The rightmost bit of 09 selects data
+    page one. That adds 65,536, giving 130,306. Leave out the page
+    and the display will look up the wrong group.</p>
+  </details>
+
+  <h2>How can a 14-byte message fit?</h2>
+  <p>
+    A classic CAN frame holds up to eight data bytes. NMEA 2000 supports
+    several ways to carry longer messages. <strong>Fast Packet</strong>
+    keeps the same PGN on each piece. We’ll use Direction Data (130577)
+    to find the current’s direction, called <strong>set</strong>, and
+    speed, called <strong>drift</strong>.
   </p>
   <div class="card">
-    <p style="margin-bottom:8px">
-      <strong>Reassembled payload</strong> (bytes 0–9 all <code>0xFF</code>):
-    </p>
-    <ul style="margin-bottom:0">
-      <li>bytes 10–11 LE = <code>0x5B 0x88</code> = <code>0x885B</code> = 34907 × 0.0001 rad =
-        3.4907 rad = <strong>200.0°</strong>, the Set (bearing the current flows <em>toward</em>)</li>
-      <li>bytes 12–13 LE = <code>0x28 0x00</code> = 40 × 0.01 m/s = <strong>0.40 m/s</strong>,
-        the Drift</li>
-    </ul>
+    <p>Three frames from one imaginary sensor, in order</p>
+    <p><code>20 0E FF FF FF FF FF FF</code></p>
+    <p><code>21 FF FF FF FF 5B 88 28</code></p>
+    <p><code>22 00 FF FF FF FF FF FF</code></p>
   </div>
+  <p>
+    The first byte of each frame is a label. Its first three bits identify
+    this run of packets. Its last five bits count frames from zero.
+    Here <code>20</code>, <code>21</code> and <code>22</code> share run
+    number 1 and give frame numbers 0, 1 and 2. The receiver also checks
+    the sender and PGN so different sensors’ messages stay separate.
+  </p>
+  <p>
+    In the first frame, <code>0E</code> gives the total length, 14 bytes.
+    That leaves room for six bytes. The next frame adds seven, bringing
+    us to thirteen. We need just one from the last frame, <code>00</code>.
+    The rest is padding. The earlier FF bytes still count towards the length.
+  </p>
+  <details class="card">
+    <summary>Which four bytes end the message? Try stripping off the labels first.</summary>
+    <p><code>5B 88 28 00</code>. The last two straddle a frame boundary.
+    Hex 28 is 2 × 16 + 8 = 40. The following zero adds no groups of 256.
+    Drift is 40 × 0.01 = <strong>0.40 metres per second</strong>.</p>
+    <p>The first pair gives 136 × 256 + 91 = 34,907. Each step counts
+    0.0001 radians, another way to measure angles. A full turn is about
+    6.2832 radians, so 3.4907 ÷ 6.2832 × 360 gives about <strong>200°</strong>.
+    Set describes where the water flows towards.</p>
+  </details>
+  <details class="card">
+    <summary>Why does Fast Packet stop at 223 bytes?</summary>
+    <p>Five bits give 32 frame numbers. The first frame carries six bytes
+    and the other 31 can carry seven each. That’s 6 + 31 × 7 = 223.</p>
+  </details>
 
-  <h2>What makes a marine dash different from a truck's</h2>
+  <h2>Has the boat turned yet?</h2>
   <p>
-    The same physical quantity has two names on a boat that a land vehicle never has to tell
-    apart, because a boat's medium moves under it:
+    A target, a moving part and an actual heading tell us different things.
+    In sloppyCAN’s simulated boat, Heading/Track Control (127237) can report
+    a target of 270° while the bow still points south. Its 21 bytes need
+    four Fast Packet frames because three only hold 6 + 7 + 7 = 20 bytes.
+    Check Vessel Heading to see which way the boat actually points.
   </p>
-  <table>
-    <thead><tr><th>Pair</th><th>Through/apparent</th><th>Over/true</th></tr></thead>
-    <tbody>
-      <tr>
-        <td>Speed</td>
-        <td><strong>STW</strong> (128259) — through the WATER, what a paddlewheel log reads</td>
-        <td><strong>SOG</strong> (129026) — over the GROUND; the gap is the tide's own push
-          or drag</td>
-      </tr>
-      <tr>
-        <td>Wind</td>
-        <td><strong>AWA / AWS</strong> (130306, apparent) — what the hull actually feels,
-          bow-referenced</td>
-        <td><strong>TWD / TWS</strong> (130306, true) — the wind's real bearing and speed,
-          with the hull's own motion subtracted back out</td>
-      </tr>
-      <tr>
-        <td>Course</td>
-        <td><strong>Heading</strong> (127250) — where the bow POINTS</td>
-        <td><strong>COG</strong> (129026) — the course actually MADE; the gap is leeway plus
-          the set of the tide, exactly what 130577's Set/Drift describes</td>
-      </tr>
-    </tbody>
-  </table>
   <p>
-    Depth has its own version of the same trap: 128267 reports water <strong>under the
-    transducer</strong>, which rides wherever the hull floats it — not under the keel, and
-    not to the sea bed from the surface. A shoaling reading and a squatting hull both move
-    that number the same direction, and the PGN has no way to tell you which.
+    The rudder is the blade that helps turn the boat. In this invented
+    Rudder message (127245), <code>00 FF FF 7F 00 00 FF FF</code>,
+    the third and fourth bytes <code>FF 7F</code> mean the requested angle
+    is unavailable. The fifth and sixth bytes <code>00 00</code> report
+    a measured position of zero degrees. A missing order and a measured
+    zero can appear side by side.
   </p>
-  <div class="note">
-    The one boat reading with <strong>no PGN at all</strong> is the sail: the contract's
-    <code>sheet</code> (how far the boom may swing) and <code>sail_angle</code> (where the
-    wind put it) ride the base CAN map and the uplink respectively, because NMEA 2000 defines
-    no sail PGN — not an oversight in this project, but what the standard itself is. A real
-    marine bus carries what its committee thought worth standardising, and sail trim was
-    never that.
-  </div>
+  <p class="note">
+    The same question about a starting point matters for depth. Water Depth
+    (128267) gives the distance below the sensor and can include an offset
+    for another reference point. A display may already apply that adjustment.
+    Check what it measures from before comparing two readings.
+  </p>
 
 </div>
 </main>

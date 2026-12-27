@@ -214,3 +214,43 @@ all page links. Compared headers, banners and scripts with `92265b9`.
 No hardware or live traffic. Four of eleven marked pages now revised.
 Seven remain from the first inventory — CANopen, DroneCAN, EV charging,
 ISO 11783, J1939, NMEA 2000 and XCP.
+
+### Lorry, tractor and boat at `962185d` — third teaching pass
+
+- **[J1939](../../explainers/j1939-explainer.html)** put too much meaning
+  in the ID and inferred idling from a single reading. Changing one byte
+  moves the dial from 621 to 622 rpm with the same ID. The lesson explains
+  byte order, scale, unavailable readings, the data page and the global
+  PDU1 destination. The simulator starts with fictional text and counts
+  its added terminator. Wide results scroll within their own panels.
+- **[ISO 11783](../../explainers/iso11783-explainer.html)** listed groups
+  without explaining why a drill needs two speeds and implied a shared
+  connector guaranteed compatibility. A slipping wheel changes the seed
+  count. A terminal description illustrates why ETP needs an offset when
+  packet numbers start again.
+- **[NMEA 2000](../../explainers/nmea2000-explainer.html)** ruled out
+  standard transport, treated speed differences as a direct measure of
+  current and generalised missing values across field types. The river
+  puzzle separates heading, course and speed. A drift reading crosses
+  a Fast Packet boundary. The rudder example contrasts an unavailable
+  signed order with a real zero position.
+
+Compared the layouts with the [J1939 worked examples](https://www.csselectronics.com/pages/j1939-explained-simple-intro-tutorial),
+[Linux J1939 and ETP documentation](https://docs.kernel.org/networking/j1939.html),
+[ISOBUS wheel group](https://beta.isobus.net/isobus/PGNAndSPN/15583?PGNAndSPN_sort=spn&type=PGN)
+and [ground speed entry](https://www.isobus.net/isobus/pGNAndSPN/16437?PGNAndSPN_sort=pgn&type=SPN),
+[AEF functionality guide](https://www.aef-online.org/fileadmin/MEDIA/downloads/2017/AEF-SteppedTabFlyer-EN.pdf)
+and [NMEA transport overview](https://canlogger.csselectronics.com/tools-docs/decoders_mf4/transportprotocol/nmeatp.html).
+Checked project-specific field choices in `js/j1939-tables.js`,
+`js/isobus.js` and `js/nmea2000.js`.
+
+Local Chromium checks at 360 and 1280 px covered both themes, ten link
+occurrences, reveals, the four decoder buttons, edited rpm and the BAM
+announcement. Verified unchanged banners and scripts against the base.
+The app parsed the example IDs and decoded wheel and ground speed, wind,
+current and rudder samples. Compared all bytes after reassembling the
+1,792-byte ETP fixture and the three Direction Data frames. Static checks
+passed. Synthetic data only, with no device or live connection.
+
+Seven of eleven marked pages revised. CANopen, DroneCAN, EV charging and
+XCP remain. The human review banners still apply.
