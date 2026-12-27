@@ -158,170 +158,116 @@ td.mono, th.mono { font-family: var(--mono); }
 <main>
 <div class="prose">
 
-  <h1>UDS &amp; ISO 14229</h1>
+  <h1>UDS · Has the fan stopped?</h1>
   <p class="lede">
-    Unified Diagnostic Services is the <strong>standard diagnostic language of modern
-    vehicles</strong>. It's what a dealer scan tool, a flashing tool, or an end-of-line
-    tester speaks to read fault codes, log data, run actuator tests, unlock security, and
-    reprogram ECUs. On CAN it rides the same <strong>ISO-TP</strong> (ISO 15765-2) transport
-    sloppyCAN already speaks. UDS just defines the application layer on top.
+    Imagine a model bus with a cooling fan you can’t see. You ask its computer
+    how fast the fan is turning. It replies <code>7F 22 78</code>.
+    Is the fan spinning? Keep that question in mind as we read the conversation.
+    The bus, messages and fan measurements are all invented.
+  </p>
+  <p>
+    A vehicle has small computers called <strong>electronic control units</strong>
+    (ECUs). A reader called a tester can ask one of them about its work.
+    <strong>Unified Diagnostic Services</strong> (UDS, ISO 14229) gives both
+    sides rules for asking questions and recognising answers. A service is a
+    job the tester can ask the computer to do.
   </p>
 
-  <h2>Request / response grammar</h2>
-  <p>
-    Every exchange follows the same convention. Learn it once and every service reads the same way:
-  </p>
-  <ul style="line-height:1.8;color:var(--text);margin:0 0 12px 22px">
-    <li>A <strong>request</strong> starts with a Service ID (SID) byte, e.g. <code>22 F1 90</code>.</li>
-    <li>A <strong>positive response</strong> echoes the SID <strong>+ 0x40</strong>, e.g. <code>62 F1 90 …</code>.</li>
-    <li>A <strong>negative response</strong> is always <code>7F &lt;sid&gt; &lt;nrc&gt;</code>.</li>
-    <li>NRC <code>0x78</code> "responsePending" means "still working, wait for the real answer." Handled automatically.</li>
-    <li>Many services take a <strong>sub-function</strong> byte; its top bit (<code>0x80</code>) is "suppress positive response".</li>
-  </ul>
-  <div class="flow">
-    <div class="node req">
-      <div class="tag">Tester → ECU</div>
-      <div class="id">22 F1 90</div>
-      <div class="desc">ReadDataByIdentifier, DID <code>0xF190</code> (VIN)</div>
-    </div>
-    <div class="arrow">→</div>
-    <div class="node rsp">
-      <div class="tag">ECU → tester</div>
-      <div class="id">62 F1 90 …</div>
-      <div class="desc">positive response (<code>0x22 + 0x40</code>), DID echoed, then data</div>
-    </div>
+  <h2>What did we ask?</h2>
+  <div class="card">
+    <p>Tester → fan computer &nbsp; <code>22 12 34</code></p>
+    <p><code>22</code> means “read the information with this label”.</p>
+    <p><code>12 34</code> is the label, called a <strong>data identifier</strong>
+    (DID). Our model’s designer chose it for fan speed.</p>
   </div>
+  <p>
+    Each pair of symbols is one byte, a number from 0 to 255. We write it in
+    hexadecimal (hex), where A to F stand for ten to fifteen. For example,
+    <code>1A</code> is one sixteen plus ten, or 26.
+    The spaces help us count bytes. The two bytes of the DID belong together.
+  </p>
+  <p>
+    Why have a label as well as a service? The same computer might also know
+    the temperature. We can keep the job “read” and change just the label
+    to choose a different reading.
+  </p>
+
+  <h2>Why did we get a reply without a speed?</h2>
+  <p>
+    Our model counts fan turns for one second. The tester asks just as the
+    count starts. The computer needs more time, so it sends this message first.
+  </p>
+  <div class="card">
+    <p><code>7F 22 78</code></p>
+    <p><code>7F</code> introduces a <strong>negative response</strong>.
+    The middle byte repeats the service, <code>22</code>.
+    The last byte gives the reason. Here <code>78</code> means “still working”.</p>
+  </div>
+  <p>
+    So we can’t tell whether the fan is turning yet. The tester waits for
+    another message. Asking again could start a second job while the first
+    is still running. The final answer could still be a refusal.
+  </p>
+
+  <h2>Where is the measurement?</h2>
+  <div class="card">
+    <p>Fan computer → tester &nbsp; <code>62 12 34 1A</code></p>
+    <p><code>62</code> signals success. Add hex <code>40</code> to the requested
+    service <code>22</code> to get <code>62</code>. The repeated label
+    <code>12 34</code> tells us which reading follows.</p>
+    <p>That leaves <code>1A</code>. Our model’s instructions say each count
+    means one turn per second. At 26 turns each second for 60 seconds,
+    the fan would make <strong>1,560 turns in a minute</strong>.</p>
+  </div>
+  <p>
+    The units came from the model’s instructions. UDS gives us the shape of
+    the answer. Even a perfectly readable answer can be a mystery if we
+    don’t know what the designer chose to measure or how to convert it.
+  </p>
+  <details class="card">
+    <summary>Which reply reports zero turns, 62 12 34 00 or 7F 22 31?</summary>
+    <p>The first one. The final <code>00</code> is a measurement.
+    In the second reply <code>31</code> means the request is out of range.
+    The computer might have no record with that label. We got no measurement.</p>
+  </details>
+
+  <h2>Why might a computer refuse?</h2>
+  <p>
+    Imagine a classroom experiment where the fan must be still before a
+    particular test can begin. The computer might recognise the test but
+    say the conditions are wrong (reason <code>22</code>). Compare that
+    with reason <code>11</code>, which means it doesn’t support the service.
+    The position of a byte matters. In <code>7F 22 22</code> the first
+    <code>22</code> names the job and the second explains the refusal.
+  </p>
+  <p>
+    The computer also keeps track of its current working mode, called a
+    <strong>session</strong>. It starts in the default session. The designer
+    decides which jobs are available in each session. A change of session
+    can change that list, but a job may still need separate permission.
+    A quiet spell can cause a return to the default session. A short
+    “tester present” message lets the computer know a conversation is still going.
+  </p>
+
+  <h2>Who heard the question?</h2>
+  <p>
+    We’ve read just the messages inside the packets. On a shared vehicle
+    network called CAN, each packet also has a CAN identifier. It helps
+    direct the question to one computer or a group. The DID inside the
+    question picks the reading. A group question can get several replies,
+    so keep track of which computer gave each answer.
+  </p>
+  <p>
+    A CAN acknowledgement tells the sender that at least one other device
+    received the packet correctly. A different device could have heard it.
+    Only the fan computer’s reply can tell us what it made of the question.
+  </p>
   <p class="note">
-    For the transport mechanics, how a long response splits into First Frame + Flow
-    Control + Consecutive Frames, see the
-    <a href="isotp-explainer.html" target="_blank" style="color:var(--blue)">ISO-TP Explainer</a>.
-  </p>
-
-  <h2>Services you'll actually use</h2>
-  <p>
-    There are dozens of services in ISO 14229, but a handful cover most day-to-day work. All but
-    <code>2E</code> are buttons in sloppyCAN's UDS palette (which also has <code>87</code>
-    LinkControl):
-  </p>
-  <div class="card">
-    <table>
-      <tr><th class="mono">SID</th><th>Service</th><th>What it does</th></tr>
-      <tr><td class="mono">10</td><td>DiagnosticSessionControl</td><td>Switch session: default / programming / <strong>extended</strong>. Unlocks the rest.</td></tr>
-      <tr><td class="mono">11</td><td>ECUReset</td><td>hardReset / keyOffOn / softReset.</td></tr>
-      <tr><td class="mono">19</td><td>ReadDTCInformation</td><td>Read fault codes by a sub-function + status mask.</td></tr>
-      <tr><td class="mono">22</td><td>ReadDataByIdentifier</td><td>Read a value by 16-bit DID (e.g. <code>F190</code> VIN).</td></tr>
-      <tr><td class="mono">14</td><td>ClearDiagnosticInformation</td><td>Clear DTCs for a group (<code>FFFFFF</code> = all).</td></tr>
-      <tr><td class="mono">27</td><td>SecurityAccess</td><td>Seed/key challenge to unlock protected services.</td></tr>
-      <tr><td class="mono">28</td><td>CommunicationControl</td><td>Enable/disable normal Rx/Tx messaging.</td></tr>
-      <tr><td class="mono">2E</td><td>WriteDataByIdentifier</td><td>Write a value by DID.</td></tr>
-      <tr><td class="mono">31</td><td>RoutineControl</td><td>Start / stop / get results of an on-ECU routine.</td></tr>
-      <tr><td class="mono">3E</td><td>TesterPresent</td><td>Heartbeat that keeps a non-default session alive.</td></tr>
-      <tr><td class="mono">85</td><td>ControlDTCSetting</td><td>Turn DTC logging on/off during a test.</td></tr>
-    </table>
-  </div>
-
-  <h2>Sessions &amp; security</h2>
-  <p>
-    At power-up an ECU is in the <strong>default session</strong>, where it answers only safe,
-    read-only requests. Anything intrusive, writing data, running actuators, flashing, first
-    needs an <strong>extended</strong> or <strong>programming</strong> session
-    (<code>10 03</code> / <code>10 02</code>), and usually a <strong>SecurityAccess</strong>
-    unlock (<code>27</code>). You request a seed, compute a key with the manufacturer's secret
-    algorithm, and send it back.
-  </p>
-  <div class="card">
-    <table>
-      <tr><th class="mono">Step</th><th class="mono">Request</th><th>Meaning</th></tr>
-      <tr><td>1</td><td class="mono">10 03</td><td>Enter extended diagnostic session</td></tr>
-      <tr><td>2</td><td class="mono">27 01</td><td>SecurityAccess, request seed (response: <code>67 01 &lt;seed&gt;</code>)</td></tr>
-      <tr><td>3</td><td class="mono">27 02 &lt;key&gt;</td><td>Send computed key (response: <code>67 02</code> = unlocked)</td></tr>
-      <tr><td>4</td><td class="mono">2E F1 90 …</td><td>Now a protected WriteDataByIdentifier is accepted</td></tr>
-      <tr><td>5</td><td class="mono">3E 00</td><td>TesterPresent, keep the session alive while you work</td></tr>
-    </table>
-  </div>
-  <p class="note warn">
-    <strong>TesterPresent matters.</strong> If the tester goes quiet for the session timeout
-    (typically ~5 s), the ECU drops back to the default session and you lose your unlock, so
-    tools send <code>3E 00</code> on a heartbeat.
-  </p>
-
-  <h2>Negative response codes (NRCs)</h2>
-  <p>
-    When an ECU rejects a request it replies <code>7F &lt;sid&gt; &lt;nrc&gt;</code>. The most
-    common NRCs you'll meet:
-  </p>
-  <div class="card">
-    <table>
-      <tr><th class="mono">NRC</th><th>Name</th><th>Usually means</th></tr>
-      <tr><td class="mono">11</td><td>serviceNotSupported</td><td>This ECU doesn't implement that service</td></tr>
-      <tr><td class="mono">12</td><td>subFunctionNotSupported</td><td>Service exists, that sub-function doesn't</td></tr>
-      <tr><td class="mono">22</td><td>conditionsNotCorrect</td><td>Wrong session/state for this request</td></tr>
-      <tr><td class="mono">31</td><td>requestOutOfRange</td><td>Bad DID / parameter value</td></tr>
-      <tr><td class="mono">33</td><td>securityAccessDenied</td><td>Need a SecurityAccess unlock first</td></tr>
-      <tr><td class="mono">7E / 7F</td><td>…InActiveSession</td><td>Service/sub-function not allowed in the current session</td></tr>
-    </table>
-  </div>
-
-  <h2>Common diagnostic IDs</h2>
-  <p>
-    Most ECUs use a fixed pair of CAN IDs for diagnostics: one the tester transmits requests on, one the
-    ECU replies on. The exact numbers vary by OEM, but these are the conventions you'll see most often:
-  </p>
-  <div class="card">
-    <table>
-      <tr><th class="mono">Request ID</th><th class="mono">Response ID</th><th>Convention</th></tr>
-      <tr><td class="mono">7E0</td><td class="mono">7E8</td><td>OBD-II / UDS, ECU #1 (engine), classic "7E0-7E7 / 7E8-7EF" physical addressing range</td></tr>
-      <tr><td class="mono">7E1</td><td class="mono">7E9</td><td>ECU #2 (often transmission)</td></tr>
-      <tr><td class="mono">7DF</td><td class="mono">- (multiple)</td><td>OBD-II functional request, every ECU that supports the PID may answer</td></tr>
-      <tr><td class="mono">18DA xx F1</td><td class="mono">18DA F1 xx</td><td>Extended (29-bit) UDS addressing, <code>xx</code> is the ECU's source address</td></tr>
-    </table>
-  </div>
-  <p class="note">
-    These pairs are just convention, not part of the UDS standard itself. The actual IDs are configured per
-    ECU and per OEM. sloppyCAN's UDS palette defaults to <code>7E0</code>/<code>7E8</code>, but you can change
-    them to match the bus you're on.
-  </p>
-
-  <h2>Broadcast IDs and their limits</h2>
-  <p>
-    A few IDs are deliberately heard by every node on the bus instead of one. They're useful, but they come
-    with a catch: there's no single device to talk back to you.
-  </p>
-  <div class="card">
-    <table>
-      <tr><th class="mono">ID</th><th>Standard</th><th>What it does</th><th>Limitation</th></tr>
-      <tr><td class="mono">7DF</td><td>OBD-II</td><td>Functional request, "whoever supports this PID, answer"</td><td>Multiple ECUs may all reply, staggered by the stack. Fine for polling, unusable for anything needing a single deterministic response</td></tr>
-      <tr><td class="mono">18DB33F1</td><td>OBD-II / UDS (29-bit)</td><td>Functional addressing equivalent of 7DF on 29-bit IDs (<code>33</code> is the OBD functional address)</td><td>Same multi-responder problem; also can't carry a SecurityAccess-gated unlock meant for one ECU</td></tr>
-      <tr><td class="mono">PDU1 to DA <code>0xFF</code></td><td>J1939</td><td>Global destination address <code>0xFF</code> in a PDU1 message (and every PDU2 broadcast), "all nodes," used for things like time/date broadcasts</td><td>Nothing tells you <em>who</em> received it: the Acknowledgment PGN (59392) is only sent by a node that was addressed specifically, so a global request may get many answers, or none</td></tr>
-    </table>
-  </div>
-  <p class="note warn">
-    <strong>Broadcast isn't acknowledged <em>by anyone in particular</em>.</strong> CAN does have a
-    wired-AND ACK slot, and it is filled on a broadcast frame just like any other, but it only means
-    "at least one node on the bus received this frame intact". It names nobody, and a node that heard
-    the frame but doesn't implement the service still ACKs it. So both UDS functional requests and
-    J1939 global PGNs are fire-and-forget at the application layer. If you need confirmation that a
-    <em>specific</em> ECU received something, address it physically (UDS request ID, or a J1939
-    destination-specific PGN) and wait for its actual reply, not the CAN ACK bit.
-  </p>
-
-  <h2>UDS vs OBD-II vs KWP2000</h2>
-  <p>
-    All three ride ISO-TP on CAN. <strong>OBD-II</strong> (SAE J1979) is the legally-mandated,
-    emissions-only subset: fixed PIDs, no sessions, no security. <strong>KWP2000</strong>
-    (ISO 14230) is UDS's older cousin; same grammar, a few service IDs collide and mean
-    different things. <strong>UDS</strong> is the full modern toolbox. sloppyCAN switches
-    between all three from the protocol toggle on the ISO-TP tab.
-  </p>
-
-  <h2>Try it</h2>
-  <p>
-    On the ISO-TP tab select <strong>UDS</strong> and turn on <strong>Demo</strong>. The palette
-    buttons each transmit a real request. The ones with a <code>▾</code> caret open a small
-    panel where you pick a sub-function (e.g. session type) or type a hex argument (e.g. a DID),
-    then Send. A simulated ECU answers, and unknown services come back as
-    <code>7F &lt;sid&gt; 11</code> (serviceNotSupported). You can also type any hex into the
-    input directly, e.g. <code>22 F1 90</code> or <code>10 03</code>.
+    A long reply may need several packets. See
+    <a href="isotp-explainer.html" style="color:var(--blue)">how ISO-TP puts them together</a>.
+    Then try the same fan puzzle in
+    <a href="kwp2000-explainer.html" style="color:var(--blue)">KWP2000</a>.
+    How many bytes does its local label need?
   </p>
 
 </div>
