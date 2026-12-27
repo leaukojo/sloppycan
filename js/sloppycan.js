@@ -705,13 +705,21 @@ window.fuzzObservedIds = (wantExt) => {
 // sendCommand; this is the higher-level mutual exclusion across the shared fuzzTxFrame seam.
 // Manual TX / ISO-TP are separate single-user flows and don't share this lock.)
 let txLockChain = Promise.resolve();
+let txLockGeneration = 0;
+function resetTxQueues() {
+  resetSerialWrites();
+  txLockGeneration++;
+  txLockChain = Promise.resolve();
+}
 window.withTxLock = (fn) => {
-  const run = txLockChain.then(fn, fn);          // run after the prior tx settles (success or failure)
+  const generation = txLockGeneration;
+  const run = txLockChain.then(() => generation === txLockGeneration && fn());
   txLockChain = run.then(() => {}, () => {});     // keep the chain alive; one failure doesn't poison it
   return run;
 };
 
 window.fuzzTxFrame = (id, isExt, dlc, bytes) => window.withTxLock(async () => {
+  const generation = txLockGeneration;
   if (!window.txReady()) return false;
   try {
     if (connMode === 'gsusb') {
@@ -720,6 +728,7 @@ window.fuzzTxFrame = (id, isExt, dlc, bytes) => window.withTxLock(async () => {
     } else if (!demoMode) {
       await sendCommand(slcanEncode(id, isExt, false, dlc, bytes));
     }
+    if (generation !== txLockGeneration) return false; // late completion on the previous bus
     const data = [...bytes];
     recordTxFrame(id, isExt, false, dlc, data);
     // Mirror into the RAMN decoder and the Carlito uplink decoders, as txSendOne does for a
@@ -1353,6 +1362,7 @@ async function connectSerial() {
       showToast('Connection failed - is the adapter already in use by another app or tab? Otherwise check your adapter settings.', 'err');
       flashSettingsHint();
     }
+    resetTxQueues();
     // gs_usb that opened but failed later setup (bit-timing / busOpen): take it back out of START
     // and close it. Null ALL transport refs (usbSerIn/usbSerOut were left set before) so a retry
     // starts from clean state.
@@ -1417,6 +1427,7 @@ function requireBusForCarlito() {
 window.requireBusForCarlito = requireBusForCarlito;
 
 async function disconnectSerial() {
+  resetTxQueues();
   if (slcanSocket) {
     const ws = slcanSocket;
     slcanSocket = null;

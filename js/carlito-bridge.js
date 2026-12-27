@@ -94,6 +94,7 @@ async function bridgeConnect() {
     armDeferredBusOpen();
   } catch (e) {
     if (e.name !== 'NotFoundError') log('Connection error: ' + e.message, 'err');
+    resetSerialWrites();
     // Undo whatever opened, as sloppycan.js connectSerial does: a gs_usb device back out of START and
     // closed (else its interface stays claimed and the next Connect cannot claim it), and a Web Serial
     // port only after its read loop has released the reader lock (see stopReadLoop). `port` is nulled
@@ -158,6 +159,7 @@ window.addEventListener('message', (e) => {
 
 // Named disconnectSerial so the transport pumps (which call it on read error) reach it.
 async function disconnectSerial() {
+  resetSerialWrites();
   // Stop accepting telemetry before awaiting device close. An in-flight
   // batch belongs to this connection even if its write settles after reopen.
   busIsOpen = false;

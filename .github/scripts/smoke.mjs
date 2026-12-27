@@ -300,6 +300,66 @@ for (const issue of await page.evaluate(async () => {
   return issues;
 })) fail(where, issue);
 
+// Exercise the real shared write queue below both hosts' application queues.
+// Disconnect while the baud command is in flight and a frame is queued.
+for (const host of ['index.html', 'carlito-bridge.html']) {
+  where = 'SLCAN reconnect ' + host;
+  await load(host);
+  for (const issue of await page.evaluate(async () => {
+    const issues = [], sent = [];
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    const mockPort = write => ({ writable: { getWriter: () => ({ write, releaseLock() {} }) } });
+    const bridge = typeof bridgeBusOpen === 'function';
+    let started = false;
+    const holdWrite = () => { started = true; return held; };
+    if (bridge) usbSerDev = { transferOut: holdWrite, close() {} };
+    else port = mockPort(holdWrite);
+    const opening = bridge ? bridgeBusOpen().catch(() => {}) : busOpen();
+    const queued = sendCommand('t0010').then(() => 'sent', () => 'cancelled');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (!started) issues.push('baud write never started');
+    await disconnectSerial();
+    port = mockPort(bytes => { sent.push(new TextDecoder().decode(bytes)); });
+    const fresh = sendCommand('t0020');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (!sent.length) issues.push('old write blocked new port');
+    release();
+    await Promise.all([opening, fresh]);
+    if (await queued !== 'cancelled' || sent.join('') !== 't0020\r' || busIsOpen)
+      issues.push('stale frame or open crossed reconnect: ' + JSON.stringify(sent));
+    return issues;
+  })) fail(where, issue);
+}
+
+// Module sends have their own lock above the transport, including for gs_usb.
+where = 'module TX reconnect';
+await load('index.html');
+for (const issue of await page.evaluate(async () => {
+  const issues = [], sent = [];
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  connMode = 'gsusb';
+  busIsOpen = true;
+  usbSerDev = { transferOut: () => held, controlTransferOut: async () => ({ status: 'ok' }), close() {} };
+  const send = id => window.fuzzTxFrame(id, false, 1, [1]);
+  const first = send(1), queued = send(2);
+  await Promise.resolve();
+  await disconnectSerial();
+  connMode = 'gsusb';
+  busIsOpen = true;
+  usbSerDev = { transferOut(bytesOut, packet) { sent.push(new DataView(packet.buffer).getUint32(4, true)); } };
+  const fresh = send(3);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  if (sent.join() !== '3') issues.push('old module lock blocked fresh send');
+  release({ status: 'ok' });
+  const results = await Promise.all([first, queued, fresh]);
+  if (results.join() !== 'false,false,true' || sent.join() !== '3' ||
+      dumpLog.filter(f => f.isTx).map(f => f.id).join() !== '3')
+    issues.push('module TX crossed reconnect: results ' + results + ', sent ' + sent);
+  return issues;
+})) fail(where, issue);
+
 where = 'protocol reassembly';
 await load('index.html');
 for (const issue of await page.evaluate(() => {

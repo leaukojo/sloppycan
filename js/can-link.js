@@ -173,18 +173,32 @@ function encodeCmd(trimmed) {
 // invalid SLCAN that the adapter rejects with BELL (0x07). The chain runs one write at a time, in
 // order; a failure doesn't poison the queue, and direct awaiters still see the real result.
 let serialWriteChain = Promise.resolve();
+let serialGeneration = 0;
+function resetSerialWrites() {
+  // A new connection must not wait behind an old port's outstanding write.
+  serialGeneration++;
+  serialWriteChain = Promise.resolve();
+  recentTx.length = 0;
+}
+function checkSerialGeneration(generation) {
+  // A write already handed off cannot be recalled. Reject a late completion
+  // so callers such as busOpen don't continue on the replacement connection.
+  if (generation !== serialGeneration) throw new Error('SLCAN connection changed');
+}
 // Returns the write's own promise so direct awaiters (busOpen, TX scheduler) see real failures.
 // The internal `.catch` only protects the shared chain from being poisoned - it does NOT cover the
 // returned promise. CONTRACT: a caller that fires sendCommand() un-awaited (e.g. a telemetry burst)
 // MUST attach its own `.catch()`, or a write failure (port closed mid-burst) surfaces as an
 // unhandled rejection. Current un-awaited callers all await inside try/catch or `.catch()` already.
 function sendCommand(cmd) {
-  const p = serialWriteChain.then(() => sendCommandRaw(cmd));
+  const generation = serialGeneration;
+  const p = serialWriteChain.then(() => sendCommandRaw(cmd, generation));
   serialWriteChain = p.catch(() => {});
   return p;
 }
 
-async function sendCommandRaw(cmd) {
+async function sendCommandRaw(cmd, generation) {
+  checkSerialGeneration(generation);
   const trimmed = cmd.replace(/[\r\n]+$/, '');
   if (connMode === 'gsusb') return;   // gs_usb has no SLCAN text channel
   if (demoMode) {
@@ -206,6 +220,7 @@ async function sendCommandRaw(cmd) {
   }
   if (usbSerDev) {
     await usbSerDev.transferOut(usbSerOut, encodeCmd(trimmed));
+    checkSerialGeneration(generation);
     termLog('tx', trimmed + '\\r');
     recentTxPush(trimmed);
     return;
@@ -217,6 +232,7 @@ async function sendCommandRaw(cmd) {
   const writer = port.writable.getWriter();
   try {
     await writer.write(encodeCmd(trimmed));
+    checkSerialGeneration(generation);
     termLog('tx', trimmed + '\\r');
     recentTxPush(trimmed);
   } finally {

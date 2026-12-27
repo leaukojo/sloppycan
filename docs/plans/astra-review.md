@@ -125,3 +125,28 @@ through disconnect and released it after the replacement session started.
 Focused checks passed with a fake WebSocket and a mocked SLCAN send.
 These checks cover application queues. They cannot cancel a write already
 handed to a device. No live tunnel, vehicle or hardware was used.
+
+### Reconnect follow-up at `da72bd5`
+
+The initial review added focused checks in all five areas above. The bridge
+reconnect fixture replaces `sendCommand`, and the script fixture replaces the
+forwarding endpoint. Those tests exercise the application queues. The serial
+failure fixture checks recovery on one port. None holds the shared transport
+or module lock through a reconnect.
+
+New browser fixtures in `.github/scripts/smoke.mjs` exercise those gaps.
+
+- **Monitor and bridge** — Hold the baud write on a mock Web Serial port
+  or USB CDC device, queue `t0010`, disconnect and send `t0020` on the
+  replacement port. On both pages the new port waited for the old write,
+  then received `t0010`, `t0020` and the old open command `O`. Resetting
+  the shared write chain and checking the connection before dispatch and
+  after each asynchronous write lets only `t0020` through.
+- **Module sends** — Hold a mock gs_usb transfer for ID 1 and queue ID 2
+  through `fuzzTxFrame`, the path shared with XCP and CANopen. After
+  reconnect, the replacement device received IDs 2 and 3 and all three
+  sends reported success. Resetting the module lock and ignoring late
+  completions leaves only ID 3 on the replacement device and in the dump.
+
+These tests establish queue isolation with mocked endpoints. They cannot
+recall a transfer already submitted or establish device close timing.
