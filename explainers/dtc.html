@@ -206,11 +206,11 @@ select { cursor: pointer; }
 
   <h1>DTC Decoder</h1>
   <p class="lede">
-    Paste a code like <code>P0301</code> or raw bytes from any of the three on-wire encodings:
-    OBD-II / SAE&nbsp;J2012 (2 bytes), UDS / ISO&nbsp;14229 (3 bytes + status), or J1939 SPN+FMI
-    (4-byte DM record). Get a structural breakdown plus a plain-English description.
-    Descriptions are the <strong>generic SAE&nbsp;J2012</strong> set; manufacturer-specific codes
-    decode structurally but have no public description. Runs entirely offline.
+    How can two numbers tell us which cylinder misfired? A car’s computer can
+    save a short label called a <strong>diagnostic trouble code</strong> (DTC).
+    Try the made-up pair <code>03 01</code> below. Choose <strong>OBD bytes (2)</strong>
+    and press <strong>Decode</strong>. Then try <code>03 02</code>.
+    Can you predict which part of the answer will change?
   </p>
 
   <div class="input-bar">
@@ -225,16 +225,70 @@ select { cursor: pointer; }
     <button id="decodeBtn" onclick="decode()">Decode</button>
   </div>
   <div class="hint">
-    Batch: separate several codes with commas or new lines.
-    Auto-detect sniffs the format. A bare 4-byte value is ambiguous (UDS+status vs J1939), so both
-    interpretations are shown.
+    To compare both at once, enter <code>03 01, 03 02</code>.
+    Use just the codes. The <a href="obd2-explainer.html" style="color:var(--blue)">OBD-II example</a>
+    shows how to pick them out of a longer reply.
   </div>
 
   <div class="results" id="results"></div>
 
-  <p class="note">
-    DTCs travel over different transports on the wire. Learn how the OBD-II / ISO-TP layer carries
-    them in the <a href="obd2-explainer.html" target="_blank">OBD-II Explainer</a>.
+  <h2>What does P0301 tell us?</h2>
+  <p class="lede">
+    Inside a petrol engine, burning a mixture of fuel and air pushes a moving part
+    called a piston down its cylinder. If a cylinder misses its usual push,
+    the engine can turn a little more slowly at that moment. By tracking tiny
+    changes in turning speed and knowing which cylinder was due to fire, a computer
+    can spot a <strong>misfire</strong>.
+  </p>
+  <p class="lede">
+    <strong>P0301</strong> means the computer detected a misfire in cylinder 1.
+    With <strong>P0302</strong> it’s cylinder 2. A missing spark and too little fuel
+    could both explain a weak push. Can the code alone tell us which happened?
+    No. Both could leave the same clue.
+  </p>
+
+  <h2>How do four digits become five characters?</h2>
+  <p class="lede">
+    Each pair of hexadecimal digits is a byte. Each digit stands for four
+    little switches called bits. Write 0 for off and 1 for on.
+    In <code>03 01</code> the first digit, <code>0</code>, stands for <code>0000</code>.
+    The trick is to read those four switches in two pairs.
+  </p>
+  <ol class="lede" style="padding-left:1.5em">
+    <li>The first pair chooses a system. <code>00</code> gives P for powertrain
+    (the engine and the parts that carry its power to the wheels).
+    The other choices are <code>01</code> for C (chassis),
+    <code>10</code> for B (body) and <code>11</code> for U (network).</li>
+    <li>The second pair gives a number from 0 to 3. Here <code>00</code> gives 0.
+    We now have <strong>P0</strong>.</li>
+    <li>Copy the three remaining digits, <code>301</code>. That gives
+    <strong>P0301</strong>. The decoder looks up the meaning in a separate list.
+    Only some codes have descriptions here.</li>
+  </ol>
+  <p class="lede">
+    The last digit picks out a cylinder in our two examples. That shortcut
+    won’t work for every code. The list tells us what the whole label means.
+  </p>
+
+  <h2>Why can the decoder give two answers?</h2>
+  <p class="lede">
+    Try <code>03 01 00 08</code> with <strong>Auto-detect</strong>.
+    Four bytes fit two different sets of rules. Imagine finding “12” on a map
+    without a key. Is it a bus route or a house number?
+  </p>
+  <p class="lede">
+    Under <strong>Unified Diagnostic Services (UDS)</strong>, this example uses
+    three bytes for a code and one for status. Each status bit answers a
+    separate yes/no question, so several can be on at once. The last byte, <code>08</code>,
+    has the “confirmed” bit switched on. The decoder displays the code using
+    a letter and digits. Check the computer’s code format before relying on that label.
+  </p>
+  <p class="lede">
+    Under <strong>J1939</strong>, often used on lorries, the same four bytes
+    can form one fault record. Some bits identify what the computer was checking
+    (SPN), others say how it went wrong (FMI), and others count occurrences.
+    Here the count is eight. To choose between the two readings, find out
+    which kind of message the bytes came from. Length alone can’t decide.
   </p>
 
 </div>

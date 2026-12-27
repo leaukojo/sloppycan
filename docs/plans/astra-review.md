@@ -150,3 +150,35 @@ New browser fixtures in `.github/scripts/smoke.mjs` exercise those gaps.
 
 These tests establish queue isolation with mocked endpoints. They cannot
 recall a transfer already submitted or establish device close timing.
+
+### Banner-marked explainers at `65105a3` — first teaching pass
+
+The visible “AI-generated text still pending human review/editing” notice
+appears on 11 tracked HTML pages under `explainers/`. Both revised pages
+retain it. The other nine have only been counted.
+
+- **[OBD-II](../../explainers/obd2-explainer.html)** assumed universal support,
+  jumped from payloads to formulae and skipped the CAN code count. A fictional
+  engine-speed question now separates the ID, length, mode, PID and value.
+  The wheel example explains place value and scaling. Two puzzles check
+  whether the reader can use a changed value and a second support byte.
+  The final reply leads directly to the decoder.
+- **[DTC decoder](../../explainers/dtc.html)** promised a description for
+  every code and left readers to guess what to paste. Comparing two misfires
+  separates an observation from a possible cause. Splitting the first digit
+  explains the letter. A four-byte example shows why the source matters.
+- **Outstanding** — `canopen-explainer.html`, `dronecan-explainer.html`,
+  `ev-charging-explainer.html`, `iso11783-explainer.html`,
+  `j1939-explainer.html`, `kwp2000-explainer.html`,
+  `nmea2000-explainer.html`, `uds-explainer.html`, `xcp-explainer.html`.
+
+Checked against `js/diag-parse.js`, the [PID conversion table](https://www.csselectronics.com/pages/obd2-pid-table-on-board-diagnostics-j1979),
+[CAN mode 03 examples](https://www.obd-2.de/programmierer-tips.html),
+[Ford’s misfire monitor overview](https://www.fordservicecontent.com/ford_content/catalog/motorcraft/DOBDSM1501.pdf#page=20),
+[UDS DTC fields](https://udsoncan.readthedocs.io/_/downloads/en/v1.17.1/pdf/#page=74)
+and [J1939 diagnostic records](https://www.csselectronics.com/pages/j1939-73-dm1-diagnostic-message-dtc).
+
+Static checks and a local Chromium pass at 360 and 1280 px in both themes
+covered internal link targets, horizontal fit, puzzle reveals, the prefilled
+`03 01` link, paired P0301/P0302 results and both readings of `03 01 00 08`
+(confirmed bit and occurrence count 8). Synthetic data only. No hardware.

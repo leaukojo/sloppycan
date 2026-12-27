@@ -162,136 +162,97 @@ td.mono, th.mono { font-family: var(--mono); }
 <main>
 <div class="prose">
 
-  <h1>OBD-II &amp; SAE J1979</h1>
+  <h1>How fast is the engine turning?</h1>
   <p class="lede">
-    On-Board Diagnostics II is the standardized language every emissions-related ECU
-    speaks. <strong>SAE J1979</strong> (a.k.a. ISO 15031-5) defines the request/response
-    messages, engine RPM, vehicle speed, trouble codes, the VIN, that a generic scan
-    tool can read from <em>any</em> compliant vehicle. On a modern car it rides on CAN,
-    transported by ISO-TP.
+    Imagine asking a car that question and getting <code>41 0C 1A F8</code> back.
+    Where’s the speed? By the end you’ll be able to read it, then spot what changes
+    when you ask the same car about a fault. All the messages here are made up.
+  </p>
+  <p>
+    A car has small computers called <strong>electronic control units</strong> (ECUs).
+    One looks after the engine. A reader called a scan tool can ask it questions.
+    If every car maker chose a different number for each question, the reader
+    would need a new dictionary for every make.
+  </p>
+  <p>
+    <strong>On-board diagnostics (OBD-II)</strong> gives them a shared set of questions
+    about the engine and the gases a vehicle releases. We’ll use the classic
+    SAE J1979 rules on a CAN network, the shared wires that carry messages between
+    computers. Other systems exist, and each computer may know only some answers.
   </p>
 
-  <h2>ISO-TP Transport</h2>
+  <h2>Which part asks the question?</h2>
   <p>
-    OBD-II is an application layer. The bytes travel inside <strong>ISO-TP</strong>
-    (ISO 15765-2) frames, the same transport UDS uses. sloppyCAN's ISO-TP/UDS tab handles
-    the framing; OBD-II mode gives you one-click buttons instead of typing raw hex. Short
-    requests (1-3 bytes) fit in a single frame; long responses like the VIN arrive as a
-    multi-frame sequence and are reassembled for you.
-  </p>
-  <p class="note">
-    The transport mechanics, Single Frame, First Frame, Flow Control, Consecutive Frames,
-    are covered in the <a href="isotp-explainer.html" target="_blank" style="color:var(--blue)">ISO-TP Explainer</a>.
-  </p>
-
-  <h2>Connector &amp; CAN Pins</h2>
-  <p>
-    Every OBD-II car has a 16-pin <strong>SAE J1962</strong> connector within reach of the
-    driver's seat. On a CAN bus vehicle (mandatory in the US since 2008) the diagnostic
-    CAN pair lives on:
-  </p>
-  <div class="card">
-    <table>
-      <tr><th class="mono">Pin</th><th>Signal</th></tr>
-      <tr><td class="mono">6</td><td>CAN High (CAN-H)</td></tr>
-      <tr><td class="mono">14</td><td>CAN Low (CAN-L)</td></tr>
-      <tr><td class="mono">16</td><td>Battery + (12&nbsp;V, unswitched)</td></tr>
-      <tr><td class="mono">4 / 5</td><td>Chassis / signal ground</td></tr>
-    </table>
-    <p style="margin:8px 0 0;color:var(--text2);font-size:13px">
-      The diagnostic CAN runs at <strong>500&nbsp;kbit/s</strong> (sometimes 250&nbsp;kbit/s)
-      with 11-bit identifiers on most vehicles.
-    </p>
-  </div>
-
-  <h2>Request/Response Flow</h2>
-  <p>
-    A scan tool broadcasts to the <strong>functional</strong> address <code>0x7DF</code>.
-    Any ECU that can answer replies on its own address in the range
-    <code>0x7E8</code>-<code>0x7EF</code>. The engine ECU is almost always the one on
-    <code>0x7E8</code>.
+    Each pair of symbols in the data below is a <strong>byte</strong>, a number from 0 to 255.
+    We write bytes in hexadecimal (hex). After 9 the digits go A, B, C, D, E, F
+    for ten to fifteen. So <code>0C</code> is twelve. The labels above the bytes
+    are CAN identifiers (IDs). They help us tell messages apart.
   </p>
   <div class="flow">
     <div class="node req">
-      <div class="tag">Tester → broadcast</div>
-      <div class="id">0x7DF</div>
-      <div class="desc"><code>01 0C</code> - "give me current Mode&nbsp;01, PID&nbsp;0C (RPM)"</div>
+      <div class="tag">Scan tool · group question</div>
+      <div class="id">7DF</div>
+      <div class="desc"><code>02 01 0C 00 00 00 00 00</code></div>
     </div>
-    <div class="arrow">→</div>
     <div class="node rsp">
-      <div class="tag">Engine ECU → tester</div>
-      <div class="id">0x7E8</div>
-      <div class="desc"><code>41 0C 1A F8</code> - response SID <code>0x41</code>, PID <code>0C</code>, value bytes</div>
+      <div class="tag">Engine computer · reply</div>
+      <div class="id">7E8</div>
+      <div class="desc"><code>04 41 0C 1A F8 00 00 00</code></div>
     </div>
   </div>
   <p>
-    The response SID is the request mode <strong>+ 0x40</strong> (Mode <code>01</code> →
-    <code>0x41</code>), and it echoes the PID so you know which answer is which.
-    Physical (point-to-point) addressing also exists: request <code>0x7E0</code> →
-    response <code>0x7E8</code>. The 29-bit equivalents are
-    <code>0x18DB33F1</code> (broadcast) and <code>0x18DAF1xx</code> (responses).
+    Each row of bytes travels in a packet called a <strong>frame</strong>.
+    Here the first byte tells us how many more bytes to read. Count two after
+    <code>02</code> and you get <code>01 0C</code>. Count four after <code>04</code>
+    and you get our mystery reply. The spare zeros fill the packet. Counting matters
+    because zero can also be a real measurement.
   </p>
-  <p class="note">
-    <code>0x7DF</code> is a broadcast, so <strong>several ECUs can answer the same request</strong>:
-    engine on <code>0x7E8</code>, transmission on <code>0x7E9</code>, and so on. sloppyCAN groups every
-    responder under the one request, tagged by ID. If a reply spans multiple frames, the
-    Flow Control the tester sends back must go to that ECU's <em>physical</em> address
-    (<code>0x7E0</code>), not the broadcast <code>0x7DF</code>, otherwise a real ECU ignores it.
+  <p>
+    <code>01</code> selects the kind of question, or <strong>mode</strong> (current data).
+    <code>0C</code> selects the measurement, or <strong>parameter ID</strong> (PID),
+    for engine speed. The successful answer adds hex <code>40</code> to the mode,
+    giving <code>41</code>, and repeats <code>0C</code> so we can match it to the question.
+    That leaves <strong>1A F8</strong> for the reading.
   </p>
 
-  <h2>Modes</h2>
-  <p>OBD-II groups functions into <strong>modes</strong> (also called services):</p>
-  <div class="card">
-    <table>
-      <tr><th class="mono">Mode</th><th>Meaning</th><th class="mono">Request</th></tr>
-      <tr><td class="mono">01</td><td>Current data (live PIDs)</td><td class="mono">01 &lt;pid&gt;</td></tr>
-      <tr><td class="mono">02</td><td>Freeze-frame data (snapshot at fault)</td><td class="mono">02 &lt;pid&gt; &lt;frame#&gt;</td></tr>
-      <tr><td class="mono">03</td><td>Stored DTCs</td><td class="mono">03</td></tr>
-      <tr><td class="mono">04</td><td>Clear DTCs &amp; reset MIL</td><td class="mono">04</td></tr>
-      <tr><td class="mono">06</td><td>On-board monitor test results</td><td class="mono">06 &lt;mid&gt;</td></tr>
-      <tr><td class="mono">07</td><td>Pending DTCs (current or last drive cycle)</td><td class="mono">07</td></tr>
-      <tr><td class="mono">08</td><td>Control on-board component</td><td class="mono">08 …</td></tr>
-      <tr><td class="mono">09</td><td>Vehicle info (VIN, CalID, CVN)</td><td class="mono">09 &lt;pid&gt;</td></tr>
-      <tr><td class="mono">0A</td><td>Permanent DTCs</td><td class="mono">0A</td></tr>
-    </table>
-  </div>
-  <p class="note">
-    <strong>Mode 04 is destructive.</strong> Clearing DTCs also wipes freeze-frame data and
-    resets the readiness monitors, so the car has to re-run its self-tests before it will pass
-    inspection. sloppyCAN guards this button with a confirmation.
-  </p>
-
-  <h2>Decoding a PID Value</h2>
+  <h2>Why multiply by 256 and divide by four?</h2>
   <p>
-    Each PID has a fixed formula. Take <strong>Engine RPM</strong> (Mode 01, PID
-    <code>0x0C</code>). The ECU returns two bytes <code>A</code> and <code>B</code>, and the
-    standard says:
-  </p>
-  <div class="card" style="text-align:center">
-    <div style="font-family:var(--mono);font-size:16px;color:var(--green)">RPM = ((A × 256) + B) ÷ 4</div>
-    <p style="margin:10px 0 0;color:var(--text2);font-size:13px">
-      Response <code>41 0C 1A F8</code> → A=0x1A=26, B=0xF8=248 →
-      ((26×256)+248)÷4 = <strong>1726 rpm</strong>
-    </p>
-  </div>
-  <p>
-    Other PIDs use one byte: <strong>Vehicle speed</strong> (PID <code>0D</code>) is
-    <code>A</code> km/h; <strong>Coolant temp</strong> (PID <code>05</code>) is
-    <code>A − 40</code> °C (the −40 offset lets one unsigned byte cover −40…215 °C).
-    Percentages are usually <code>A × 100 ÷ 255</code>. sloppyCAN applies these conversions
-    automatically and shows the engineering value.
-  </p>
-
-  <h2>Discovering Supported PIDs</h2>
-  <p>
-    A scan tool asks which PIDs exist rather than guessing. <strong>PID 0x00</strong> returns a
-    4-byte bitmask of which PIDs in <code>0x01</code>–<code>0x20</code> are supported, MSB
-    first (the top bit = PID <code>0x01</code>). If the last bit (PID <code>0x20</code>)
-    is set, it means "ask PID <code>0x20</code> for the next block," and so on through
-    <code>0x40</code> and <code>0x60</code>.
+    In hex the second place from the right counts sixteens. So <code>1A</code>
+    means 1 × 16 + 10 = 26, and <code>F8</code> means 15 × 16 + 8 = 248.
+    Now imagine a counter with two wheels. Each wheel has 256 positions.
+    When the right wheel rolls from 255 back to zero, the left wheel moves one step.
+    So each step on the left is worth 256 on the right.
   </p>
   <div class="card">
-    <div style="font-family:var(--mono);font-size:13px;color:var(--text2);margin-bottom:6px">Response <span style="color:var(--green)">41 00 BE 1F A8 13</span> → first byte 0xBE = <span style="color:var(--green)">1011 1110</span>:</div>
+    <p>26 complete groups of 256 plus 248 more gives <strong>6,904 steps</strong>.</p>
+    <p>Each step for this PID is a quarter of a revolution per minute (rpm).
+    Four steps make one rpm, so 6,904 ÷ 4 = <strong>1,726 rpm</strong>.</p>
+  </div>
+  <p>
+    Quarter steps let the computer report fractions using whole numbers.
+    At that steady speed the engine’s main shaft would turn 1,726 times in a minute.
+    To find how fast the car is travelling you’d need a different PID.
+    The engine can turn even while the car stands still.
+  </p>
+  <details class="card">
+    <summary>Try it. If F8 becomes FC, how much faster is the engine turning?</summary>
+    <p>Hex C means twelve. The last digit rose from eight to twelve,
+    so the reading rose by four steps. That’s just one extra rpm, giving 1,727 rpm.</p>
+  </details>
+
+  <h2>How can the reader find out which questions work?</h2>
+  <p>
+    It asks <code>01 00</code>. The reply starts with <code>41 00</code> and carries
+    four more bytes. Each byte contains eight tiny yes/no answers called <strong>bits</strong>.
+    That gives room for 32 answers. Read from the left, starting at PID <code>01</code>.
+    A 1 means the computer supports that question. A 0 means it doesn’t.
+  </p>
+  <div class="card">
+    <p>In <code>41 00 BE 1F A8 13</code>, the first eight answers are
+    <code>BE</code>. Each hex digit uses four switches worth 8, 4, 2 and 1 from left to right.
+    Add the values of the switches that are on. B is eleven (8 + 2 + 1),
+    so it becomes 1011. E is fourteen (8 + 4 + 2), so it becomes 1110.
+    Each small label below a bit names its PID.</p>
     <div class="bits">
       <div class="bit on">1<small>01</small></div>
       <div class="bit">0<small>02</small></div>
@@ -302,34 +263,66 @@ td.mono, th.mono { font-family: var(--mono); }
       <div class="bit on">1<small>07</small></div>
       <div class="bit">0<small>08</small></div>
     </div>
-    <p style="margin:4px 0 0;color:var(--text2);font-size:13px">So PIDs 01, 03, 04, 05, 06, 07 are supported; 02 and 08 are not. The <strong>Probe supported PIDs</strong> button walks all four blocks and lights the grid.</p>
+    <p>Look at PID <code>05</code>. Its 1 means we can ask for coolant temperature.
+    We still don’t know how warm the liquid that cools the engine is.</p>
   </div>
-
-  <h2>Trouble Codes (DTCs)</h2>
   <p>
-    Modes 03, 07 and 0A return <strong>Diagnostic Trouble Codes</strong>, two bytes each.
-    Those 16 bits unpack into the familiar <code>P0420</code> form:
+    Suppose <code>01 05</code> gets the answer <code>41 05 5A</code>.
+    This PID uses just one byte. Hex <code>5A</code> is 90, and the rule is to subtract 40,
+    giving <strong>50 °C</strong>. Why subtract? It lets the same byte describe
+    temperatures below freezing too. A reading of zero means −40 °C.
+  </p>
+  <details class="card">
+    <summary>Does this computer support engine speed?</summary>
+    <p>PID <code>0C</code> is number twelve. Skip the first eight answers.
+    The next byte, <code>1F</code>, reads <code>0001 1111</code>.
+    Its fourth bit from the left is 1, so yes.</p>
+  </details>
+
+  <h2>What if two computers answer?</h2>
+  <p>
+    In this 11-bit CAN example, <code>7DF</code> invites a group to reply.
+    The answers can have IDs from <code>7E8</code> to <code>7EF</code>.
+    Keep each computer’s answers together. A second computer might support
+    a different list of questions.
+  </p>
+  <p>
+    A classic CAN frame holds at most eight data bytes. A long answer, such as
+    a 17-character vehicle identification number, needs several frames.
+    The <a href="isotp-explainer.html" style="color:var(--blue)">ISO-TP rules</a>
+    tell the reader how to put the pieces together. The reader gives each sender
+    permission to continue separately. For the sender replying on <code>7E8</code>
+    it uses the individual ID <code>7E0</code>.
+  </p>
+
+  <details class="card">
+    <summary>Where do the messages travel?</summary>
+    <p>On a car using this kind of OBD-II over CAN, the two signal wires
+    reach pins 6 and 14 of the 16-pin diagnostic socket (SAE J1962).
+    They’re called CAN High and CAN Low. A receiver reads the difference
+    between their voltages. If electrical noise shifts both voltages by the
+    same amount, the difference stays the same.</p>
+  </details>
+
+  <h2>What did the computer notice earlier?</h2>
+  <p>
+    A current reading can look fine after a problem has come and gone.
+    Mode <code>03</code> asks for stored emissions fault codes, also called
+    <strong>diagnostic trouble codes</strong> (DTCs). Here’s another reply on <code>7E8</code>.
   </p>
   <div class="card">
-    <table>
-      <tr><th>Bits</th><th>Meaning</th></tr>
-      <tr><td class="mono">15–14</td><td>System letter: <code>00</code>=P (Powertrain), <code>01</code>=C (Chassis), <code>10</code>=B (Body), <code>11</code>=U (Network)</td></tr>
-      <tr><td class="mono">13–12</td><td>First digit (0–3)</td></tr>
-      <tr><td class="mono">11–0</td><td>Remaining three hex digits</td></tr>
-    </table>
-    <p style="margin:8px 0 0;color:var(--text2);font-size:13px">
-      Example <code>0x0420</code> → top two bits <code>00</code> = <strong>P</strong>,
-      next two <code>00</code> = <strong>0</strong>, low 12 bits <code>0x420</code> →
-      <strong>P0420</strong> ("Catalyst System Efficiency Below Threshold, Bank 1").
-    </p>
+    <p><code>04 43 01 03 01 00 00 00</code></p>
+    <p><code>04</code> tells us to read four bytes. <code>43</code> answers mode
+    <code>03</code>. The next <code>01</code> counts the codes in this CAN reply.
+    There’s one, and it takes up the last two useful bytes, <code>03 01</code>.</p>
+    <a href="dtc.html?bytes=03+01&amp;fmt=obd" style="color:var(--blue)">See how 03 01 becomes P0301 in the DTC decoder →</a>
   </div>
-
-  <h2>Try it</h2>
-  <p>
-    Back in sloppyCAN, switch the ISO-TP/UDS tab to <strong>OBD-II</strong>, click
-    <strong>Demo</strong> in the header, then hit <em>Engine RPM</em> or start
-    <em>Quick Watch</em> on RPM + Speed + Coolant. The demo ECU answers on
-    <code>0x7E8</code> with live-ish values so you can see the whole flow without hardware.
+  <p class="note">
+    Mode <code>02</code> can show a snapshot of readings saved around a fault.
+    Mode <code>07</code> asks for pending codes and <code>0A</code> for permanent ones.
+    Mode <code>04</code> clears stored evidence, including snapshots, and resets
+    checks that show which tests have run. It can’t erase permanent codes.
+    All the puzzles here work on paper.
   </p>
 
 </div>
