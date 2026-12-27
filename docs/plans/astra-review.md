@@ -182,3 +182,35 @@ Static checks and a local Chromium pass at 360 and 1280 px in both themes
 covered internal link targets, horizontal fit, puzzle reveals, the prefilled
 `03 01` link, paired P0301/P0302 results and both readings of `03 01 00 08`
 (confirmed bit and occurrence count 8). Synthetic data only. No hardware.
+
+### Diagnostic conversations after `92265b9` — second teaching pass
+
+The two lessons use the same invented model bus. Its fan labels and units
+belong only to the puzzle. The UDS checkpoint is `93e426f`.
+
+- **[UDS](../../explainers/uds-explainer.html)** mixed CAN delivery with
+  diagnostic replies and suggested a session change granted access to
+  everything. Follow a pending reply to a measured speed, compare zero
+  with a refusal, then distinguish session availability, permission and
+  acknowledgement. A repeated `22` shows why byte position matters.
+- **[KWP2000](../../explainers/kwp2000-explainer.html)** presented one
+  start-up sequence as typical and conflated K-line communication with
+  interpreting a CAN payload. The reader now finds the local identifier,
+  predicts a second speed and catches a mismatched label. Comparing
+  one-byte and two-byte labels shows why extra space can identify more
+  records without improving precision. Both protocols can answer with
+  `62`, so that byte alone cannot identify the protocol.
+
+Cross-checked [UDS response reasons](https://uds.readthedocs.io/_/downloads/en/v0.1.0/pdf/#page=57),
+[NI’s diagnostic protocol overview](https://download.ni.com/support/manuals/372139d.pdf#page=17)
+and the [KWP2000 service table in the ISO draft](https://www.internetsomething.com/kwp/KWP2000%20ISO%2014230-3.pdf#page=14).
+Ran six UDS and seven KWP2000 synthetic payloads through `js/diag-parse.js`.
+Checked the service names, identifiers and positive, pending and negative
+results. The parser does not supply the model’s fictional units.
+
+Static checks passed. Local Chromium at 360 and 1280 px checked both themes,
+visible banners, expandable answers, horizontal fit and HTTP responses for
+all page links. Compared headers, banners and scripts with `92265b9`.
+No hardware or live traffic. Four of eleven marked pages now revised.
+Seven remain from the first inventory — CANopen, DroneCAN, EV charging,
+ISO 11783, J1939, NMEA 2000 and XCP.

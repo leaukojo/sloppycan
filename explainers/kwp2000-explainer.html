@@ -158,113 +158,120 @@ td.mono, th.mono { font-family: var(--mono); }
 <main>
 <div class="prose">
 
-  <h1>KWP2000 &amp; ISO 14230</h1>
+  <h1>KWP2000 · Which byte is the speed?</h1>
   <p class="lede">
-    Keyword Protocol 2000 is <strong>UDS's direct ancestor</strong>, the diagnostic
-    language that ran on older ECUs (roughly mid-1990s to late-2000s) before ISO 14229
-    (UDS) standardised everything. On modern CAN vehicles you meet it as
-    <strong>KWP2000-on-CAN (ISO 15765-3)</strong>: the same ISO-TP transport sloppyCAN
-    already speaks, with a different set of service IDs and error codes on top.
+    A model bus has a cooling fan hidden under its roof. We ask the fan
+    computer how fast it’s turning and get three numbers back,
+    <code>61 05 1A</code>. Which one should we use? You can solve this
+    puzzle on paper. The bus and its readings are imaginary.
+  </p>
+  <p>
+    <strong>Keyword Protocol 2000</strong> (KWP2000, ISO 14230) is a set
+    of rules for talking to a vehicle’s computers. You’ll often meet it
+    in older vehicles. The reader asking the questions is called a tester.
+    The computer answering is an electronic control unit, or ECU.
   </p>
 
-  <h2>Same ISO-TP Carrier</h2>
-  <p>
-    Originally KWP2000 ran over a K-line (ISO 14230 on ISO 9141 wiring). When the industry
-    moved to CAN, the application layer was re-hosted on <strong>ISO-TP</strong>
-    (ISO 15765-2), the same Single-Frame / First-Frame / Flow-Control / Consecutive-Frame
-    transport UDS uses. That is why sloppyCAN implements KWP2000 as a <em>mode of the
-    ISO-TP / UDS tab</em>, not a new transport: only the decode tables change.
-  </p>
-  <p class="note">
-    For the transport mechanics, how a long response splits into First Frame + Flow
-    Control + Consecutive Frames, see the
-    <a href="isotp-explainer.html" target="_blank" style="color:var(--blue)">ISO-TP Explainer</a>.
-  </p>
-
-  <h2>Same Conventions as UDS</h2>
-  <p>
-    The request/response grammar is identical to UDS, so if you know one you know the other:
-  </p>
-  <ul style="line-height:1.8;color:var(--text);margin:0 0 12px 22px">
-    <li>A <strong>request</strong> starts with a Service ID (SID) byte, e.g. <code>21 F0</code>.</li>
-    <li>A <strong>positive response</strong> echoes the SID <strong>+ 0x40</strong>, e.g. <code>61 F0 …</code>.</li>
-    <li>A <strong>negative response</strong> is always <code>7F &lt;sid&gt; &lt;nrc&gt;</code>.</li>
-    <li>NRC <code>0x78</code> "responsePending" means "still working, wait for the real answer," handled automatically.</li>
-  </ul>
-  <div class="flow">
-    <div class="node req">
-      <div class="tag">Tester → ECU</div>
-      <div class="id">21 F0</div>
-      <div class="desc">ReadDataByLocalIdentifier, RLI <code>0xF0</code></div>
-    </div>
-    <div class="arrow">→</div>
-    <div class="node rsp">
-      <div class="tag">ECU → tester</div>
-      <div class="id">61 F0 …</div>
-      <div class="desc">positive response (<code>0x21 + 0x40</code>), RLI echoed, then data</div>
-    </div>
+  <h2>Find the part that appears twice</h2>
+  <div class="card">
+    <p>Tester → fan computer &nbsp; <code>21 05</code></p>
+    <p>Fan computer → tester &nbsp; <code>61 05 1A</code></p>
   </div>
-
-  <h2>Where It Differs From UDS</h2>
   <p>
-    Several KWP service IDs <strong>don't exist in UDS, or share a number with UDS but mean
-    something different</strong>.
-    sloppyCAN keeps separate KWP tables instead of patching the UDS ones, since
-    decoding <code>21</code> as a UDS service would be wrong.
+    Read each pair of symbols as one byte. The first byte in the question
+    names a job, or <strong>service</strong>. Here <code>21</code> means
+    “read a record using its local number”. Imagine a numbered drawer in a
+    classroom. The number helps you find the drawer. You need the teacher’s
+    list to know what’s inside.
+  </p>
+  <p>
+    The repeated <code>05</code> is that drawer number, called a
+    <strong>local identifier</strong>. The designer’s list for this fan
+    computer says “05 — fan turns per second, one byte”. Another computer
+    could use drawer 05 for something quite different.
+  </p>
+  <p>
+    The reply starts with <code>61</code>. That’s the service number
+    <code>21</code> plus <code>40</code> in hexadecimal (hex), signalling
+    success. Next comes the familiar <code>05</code>, so we can check
+    which record we got. Only <code>1A</code> is left for the speed.
+  </p>
+
+  <h2>How fast is that?</h2>
+  <p>
+    Hex uses sixteen digits. After 9 come A, B, C, D, E and F for ten
+    to fifteen. In <code>1A</code>, the 1 counts a group of sixteen
+    and A adds ten more. That makes 26 turns in a second.
+    If the speed stays steady for a minute, that’s
+    <strong>26 × 60 = 1,560 revolutions per minute</strong>.
+  </p>
+  <details class="card">
+    <summary>Next time we see 61 05 10. Has the fan slowed down?</summary>
+    <p>Yes. Hex <code>10</code> is one sixteen and zero extra.
+    At 16 turns per second the fan would make 960 turns in a minute.
+    Both replies have the same label, so we can use the same rule.</p>
+  </details>
+  <details class="card">
+    <summary>What if the new reply is 61 06 10 instead?</summary>
+    <p>Now the label is <code>06</code>. We would need the entry for
+    drawer 06 before we could say what the number measures. This reply
+    doesn’t match the question <code>21 05</code>.</p>
+  </details>
+
+  <h2>Can three bytes mean something else?</h2>
+  <p>
+    Suppose we ask again and see <code>7F 21 78</code>. It’s tempting
+    to take the last byte as a new speed. Look at the first byte first.
+    <code>7F</code> introduces a negative response. The next byte names
+    the job we asked for, <code>21</code>. The last byte explains what happened.
   </p>
   <div class="card">
-    <table>
-      <tr><th class="mono">SID</th><th>In KWP2000</th><th>In UDS</th></tr>
-      <tr><td class="mono">21</td><td>ReadDataByLocalIdentifier</td><td>Does not exist</td></tr>
-      <tr><td class="mono">1A</td><td>ReadECUIdentification</td><td>Does not exist</td></tr>
-      <tr><td class="mono">81</td><td>StartCommunication</td><td>KWP-only</td></tr>
-      <tr><td class="mono">82</td><td>StopCommunication</td><td>KWP-only</td></tr>
-      <tr><td class="mono">83</td><td>AccessTimingParameters</td><td>AccessTimingParameter</td></tr>
-      <tr><td class="mono">3B</td><td>WriteDataByLocalIdentifier</td><td>Uses 2E by DID</td></tr>
-      <tr><td class="mono">31</td><td>StartRoutineByLocalIdentifier</td><td>RoutineControl (sub-function + 16-bit routine ID)</td></tr>
-    </table>
+    <p><code>7F 21 78</code> means the computer is still working.
+    The tester waits for a further reply.</p>
+    <p><code>7F 21 11</code> means this computer doesn’t support that
+    service. Waiting longer won’t turn this reply into a measurement.</p>
   </div>
-  <p>
-    The negative-response-code list also differs in spots. The routing codes
-    <code>0xA0 ecuNotResponding</code> and <code>0xA1 ecuAddressUnknown</code> are a KWP thing,
-    left over from the K-line world where a gateway sat between the tester and the ECU, and UDS
-    doesn't define them. The transfer codes only partly match: <code>0x71</code> transferSuspended
-    survived into UDS, but UDS reuses <code>0x72</code> (KWP's transferAborted) as
-    generalProgrammingFailure. sloppyCAN's KWP mode names these from the
-    ISO 14230 table.
-  </p>
 
-  <h2>A Typical Session</h2>
+  <h2>Why is the UDS answer longer?</h2>
   <p>
-    Unlike OBD-II, where you can fire a request at a broadcast address, a KWP session is
-    explicitly opened and closed (<code>81</code>/<code>82</code> come from the K-line
-    world; many KWP-on-CAN ECUs skip them and start at <code>10</code>):
+    Imagine the designer makes a second version of our model using
+    <a href="uds-explainer.html" style="color:var(--blue)">Unified Diagnostic Services (UDS)</a>.
+    Both versions report the same speed. Count the bytes between the
+    first byte and the reading in each reply.
   </p>
   <div class="card">
-    <table>
-      <tr><th class="mono">Step</th><th class="mono">Request</th><th>Meaning</th></tr>
-      <tr><td>1</td><td class="mono">81</td><td>StartCommunication, wakes the ECU, gets key bytes back (<code>C1 …</code>)</td></tr>
-      <tr><td>2</td><td class="mono">10 81</td><td>StartDiagnosticSession, mode <code>0x81</code> default (others: <code>85</code> programming, <code>89</code> standby, <code>92</code> EOL)</td></tr>
-      <tr><td>3</td><td class="mono">1A 9A</td><td>ReadECUIdentification, option <code>0x9A</code>, response is mostly ASCII</td></tr>
-      <tr><td>4</td><td class="mono">21 F0</td><td>ReadDataByLocalIdentifier, RLI <code>0xF0</code></td></tr>
-      <tr><td>5</td><td class="mono">3E</td><td>TesterPresent, keeps the session alive, sent periodically</td></tr>
-      <tr><td>6</td><td class="mono">82</td><td>StopCommunication, closes the session cleanly</td></tr>
-    </table>
+    <p>KWP2000 local read &nbsp; <code>61</code> <strong>05</strong> <code>1A</code></p>
+    <p>UDS read &nbsp; <code>62</code> <strong>12 34</strong> <code>1A</code></p>
   </div>
-  <p class="note">
-    <strong>TesterPresent matters here.</strong> If the tester goes quiet for the session's
-    timeout (typically a few seconds, negotiable via <code>0x83</code>), the ECU drops back to
-    its default session, so diagnostic tools send <code>3E</code> on a heartbeat.
+  <p>
+    The extra byte belongs to the label. One byte gives 256 possible
+    patterns. With two, each first byte can go with 256 second bytes,
+    giving 256 × 256 = 65,536 patterns. The rules can reserve some of them.
+    Neither version measures the speed more precisely here.
+  </p>
+  <p>
+    There’s a catch. KWP2000 also has a service <code>22</code> for
+    reading by a common identifier. It too can give a reply beginning
+    with <code>62</code>. One familiar byte can’t tell us which rules
+    the designer used. That’s why sloppyCAN has separate KWP2000 and
+    UDS choices for interpreting messages.
   </p>
 
-  <h2>Try it</h2>
+  <h2>How do the bytes get there?</h2>
   <p>
-    Switch the ISO-TP / UDS tab to <strong>KWP2000</strong> and turn on <strong>Demo</strong>.
-    The palette buttons (StartComms, StartSession, TesterPresent, ReadECUIdent, ReadByLocalId,
-    StopComms) each transmit a real request, and a simulated ECU answers: positive responses
-    decoded with KWP service names, unknown services answered with
-    <code>7F &lt;sid&gt; 11</code> (serviceNotSupported). You can also type any hex into the
-    input, e.g. <code>21 F0</code> or <code>1A 9A</code>.
+    On many older vehicles, messages travel along a signal wire called
+    the K-line. The tester and computer first establish communication.
+    That’s a different job from choosing which diagnostic services to use.
+    The steps for starting a conversation depend on the system.
+  </p>
+  <p>
+    Some systems carry KWP2000 messages over a shared network called CAN.
+    In sloppyCAN’s KWP2000 mode,
+    <a href="isotp-explainer.html" style="color:var(--blue)">ISO-TP</a>
+    handles how messages fit into CAN packets and how to join pieces
+    of a long answer. We’ve looked inside those packets. Choosing KWP2000
+    changes how the reader interprets the contents. It can’t turn a CAN
+    connection into a K-line connection.
   </p>
 
 </div>
