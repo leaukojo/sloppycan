@@ -472,7 +472,7 @@ function txSetPeriod(seq, ms) {
 function txSetEnabled(seq, enabled) {
   const msg = txMessages.find(m => m.seq === seq);
   if (!msg) return;
-  if (enabled && !txValidateData(msg)) {
+  if (enabled && (!txValidateData(msg) || document.getElementById('listenOnly').checked)) {
     const cb = document.querySelector(`.tx-row[data-seq="${seq}"] input[type=checkbox][title]`);
     if (cb) cb.checked = false;
     return;
@@ -571,9 +571,9 @@ function recordTxFrame(id, isExt, isRtr, dlc, data) {
 }
 
 async function txSendOne(msg) {
-  if (!busIsOpen || (!port && !usbSerDev && !slcanSocket && !demoMode)) {
+  if (!window.txReady()) {
     const el = document.getElementById(`txstat-${msg.seq}`);
-    if (el) { el.textContent = 'NO BUS'; el.className = 'tx-status error'; }
+    if (el) { el.textContent = window.fuzzBusReady() ? 'LISTEN ONLY' : 'NO BUS'; el.className = 'tx-status error'; }
     return;
   }
   try {
@@ -606,6 +606,7 @@ function txSendOnce(btn, seq) {
   if (!msg) return;
   if (!txValidateData(msg)) return; // never transmit an invalid/short data field
   txSendOne(msg);
+  if (!window.txReady()) return;
   btn.classList.add('flash-green');
   setTimeout(() => btn.classList.remove('flash-green'), 250);
 }
@@ -711,7 +712,7 @@ window.withTxLock = (fn) => {
 };
 
 window.fuzzTxFrame = (id, isExt, dlc, bytes) => window.withTxLock(async () => {
-  if (!window.fuzzBusReady()) return false;
+  if (!window.txReady()) return false;
   try {
     if (connMode === 'gsusb') {
       const r = await usbSerDev.transferOut(usbSerOut, gsUsbPackFrame(id, isExt, false, dlc, bytes));
@@ -1459,6 +1460,10 @@ async function disconnectSerial() {
   document.getElementById('notchBtn').classList.remove('active-notch');
   document.getElementById('notchLabel').textContent = 'Notch';
   document.getElementById('listenOnly').disabled = false;
+  if (pendingListenOnly !== null) {
+    document.getElementById('listenOnly').checked = pendingListenOnly;
+    pendingListenOnly = null;
+  }
   document.getElementById('baudRate').disabled = false;
   document.getElementById('adapterType').disabled = false;
   document.getElementById('autoOpen').disabled = false;
@@ -3278,6 +3283,7 @@ function isotpBuildFrames(payload, cfg) {
 // Transmit one CAN data frame via SLCAN and record it in the dump log. `txIdOverride`
 // lets the functional path send a Flow Control to a responder's physical ID instead of cfg.txId.
 async function isotpTxCan(data, cfg, txIdOverride) {
+  if (document.getElementById('listenOnly').checked) throw new Error('Bus is listen-only');
   const txId = txIdOverride ?? cfg.txId;
   if (connMode === 'gsusb') {
     const r = await usbSerDev.transferOut(usbSerOut, gsUsbPackFrame(txId, cfg.isExt, false, data.length, data));
@@ -3998,7 +4004,7 @@ async function isotpSend() {
 
   const cfg = isotpCfg();
   if (isNaN(cfg.txId) || isNaN(cfg.rxId)) { isotpLogWarn('Invalid Tx/Rx ID'); return; }
-  if (!busIsOpen) { isotpLogWarn('Bus is not open'); return; }
+  if (!window.txReady()) { isotpLogWarn(window.fuzzBusReady() ? 'Bus is listen-only' : 'Bus is not open'); return; }
   if (paused) { isotpLogWarn('Bus is paused - message will be sent but no response can be received while paused'); }
 
   // History
@@ -4654,6 +4660,9 @@ function exportDumpCSV(saveAll) {
 let workspaces = [];
 let activeWsId = null;
 let _saveTimer = null;
+// A workspace can request listen-only during a session, but cannot undo it
+// while the control is locked. Preserve its preference for the next connection.
+let pendingListenOnly = null;
 let _restoring = false;   // true while applying settings at startup → suppress autosave
 
 function uid() { return 'w' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
@@ -4756,7 +4765,7 @@ function collectSettings() {
     adapterType: _el('adapterType').value || 'serial',
     socketUrl: sanitizeSocketTunnelUrlForSave(_el('socketTunnelUrl').value),
     baud: _el('baudRate').value,
-    listenOnly: _el('listenOnly').checked,
+    listenOnly: pendingListenOnly ?? _el('listenOnly').checked,
     autoOpen: _el('autoOpen').checked,
     tx: txMessages.map(m => ({ enabled: m.enabled, ext: m.ext, rtr: m.rtr, id: m.id,
                                dlc: m.dlc, data: m.data, period: m.period, note: m.note })),
@@ -4831,7 +4840,9 @@ function applySettings(d) {
   _el('socketTunnelUrl').value = d.socketUrl || 'ws://127.0.0.1:29542/';
   updateAdapterSettingsUi();
   _el('baudRate').value    = d.baud ?? 'S6';
-  _el('listenOnly').checked = !!d.listenOnly;
+  const listen = _el('listenOnly');
+  pendingListenOnly = listen.disabled && listen.checked ? !!d.listenOnly : null;
+  if (pendingListenOnly === null) listen.checked = !!d.listenOnly;
   _el('autoOpen').checked   = d.autoOpen !== false;
 
   txMessages.forEach(m => { m.enabled = false; txCancel(m); });

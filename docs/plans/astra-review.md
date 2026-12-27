@@ -70,3 +70,21 @@ failures on the baseline and passed after the receive-side fixes.
 
 The fixtures also check the existing ETP and DroneCAN transfer size caps.
 No generated contracts or golden frames changed.
+
+### Monitor and controls at `3b042b2`
+
+- `js/graph.js` · With the same ID selected, a four-byte frame followed by
+  one byte and then three left the byte picker at four choices. Refresh the
+  byte and width limits when the payload length changes, keeping valid
+  selections and deferring updates while a picker has focus. Applying a
+  workspace also refreshes the selected ID's note.
+- `js/sloppycan.js` · In listen-only Demo, periodic TX armed, manual and
+  module sends entered the dump, and ISO-TP consumed the request. Guard
+  those paths before sending. Restoring a workspace could also uncheck the
+  locked listen-only control. Keep the session listen-only and retain the
+  workspace preference for disconnect.
+
+The browser fixture in `.github/scripts/smoke.mjs` also checks a restored
+range and data filter, big-endian graph values, literal names and notes,
+selection after another ID arrives, and the preference after disconnect.
+Only synthetic frames and Demo were used. Adapter behavior remains untested.

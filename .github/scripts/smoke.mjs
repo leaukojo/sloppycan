@@ -308,6 +308,64 @@ for (const issue of await page.evaluate(() => {
   return issues;
 })) fail(where, issue);
 
+// Same ID can change length without changing the set of IDs. Keep the user's
+// selection across traffic and workspace restores, including literal labels.
+where = 'monitor and controls';
+await load('index.html');
+for (const issue of await page.evaluate(async () => {
+  const issues = [];
+  const el = id => document.getElementById(id);
+  const name = '<b>RPM</b> & "speed"';
+  const settings = defaultWorkspaceData();
+  settings.listenOnly = true;
+  settings.filter.ids = '124-123';
+  settings.filter.data = '41 42';
+  settings.notes = [['S:291', name]];
+  settings.graphSignals = [{ frameKey: 'S:291', byteIndex: 0, width: 2, endian: 'be', name }];
+  applySettings(settings);
+  startDemo();
+  demoStopBaseTimers();
+  clearFrames();
+  const rx = (data, id = 291) => ingestFrame({ id, isExt: false, isRtr: false, dlc: data.length, data });
+  rx([65, 66, 67, 68]);
+  rx([65, 66], 290);
+  if (dumpLog.filter(f => applyFilter(f, getFilter())).length !== 1) issues.push('restored range/data filter');
+  switchViewTab('graph');
+  const id = el('graphPickId'), byte = el('graphPickByte');
+  id.value = 'S:291';
+  id.dispatchEvent(new Event('change'));
+  byte.value = '2';
+  graphLegendHtml();
+  if (graphSignals[0].curVal !== 0x4142 || el('graphLegend').querySelector('.graph-legend-name').textContent !== name
+      || !el('graphPickNote').textContent.includes(name)) issues.push('graph signal or literal label');
+  rx([1], 289);
+  graphMaybeRefreshIdPicker();
+  if (id.value !== 'S:291' || byte.value !== '2') issues.push('lost graph selection');
+  rx([1]);
+  graphMaybeRefreshIdPicker();
+  if (byte.options.length !== 1 || byte.value !== '0') issues.push('stale graph bytes after shrink');
+  rx([1,2,3]);
+  graphMaybeRefreshIdPicker();
+  if (byte.options.length !== 3) issues.push('stale graph bytes after growth');
+
+  const msg = txMessages[0];
+  await txSendOne(msg);
+  txSetEnabled(msg.seq, true);
+  if (msg.enabled || msg.timer) issues.push('armed periodic TX in listen-only');
+  txSetEnabled(msg.seq, false);
+  if (await window.fuzzTxFrame(288, false, 1, [1])) issues.push('accepted module TX in listen-only');
+  el('isotpInput').value = '22 F1 90';
+  await isotpSend();
+  if (el('isotpInput').value !== '22 F1 90') issues.push('consumed listen-only diagnostic input');
+  if (dumpLog.filter(f => f.isTx).length) issues.push('recorded TX in listen-only');
+  applySettings(defaultWorkspaceData());
+  if (window.txReady() || collectSettings().listenOnly) issues.push('lost session lock or changed saved preference');
+  if (el('graphPickNote').textContent) issues.push('stale workspace note');
+  await disconnectSerial(); // Demo only, no adapter
+  if (el('listenOnly').checked || el('listenOnly').disabled) issues.push('workspace preference after disconnect');
+  return issues;
+})) fail(where, issue);
+
 // ── 3. Demo traffic, one base traffic per fresh page ─────────────────────────
 const KINDS = ['ramn', 'j1939', 'iso11783', 'nmea2000', 'dronecan', 'canopen', 'chademo'];
 for (const kind of KINDS) {

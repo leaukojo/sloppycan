@@ -254,14 +254,16 @@ function graphOnShow() {
 // Keyed on the ID set, not its size: a cleared or capped ID list can refill to the same count
 // with different IDs.
 let graphIdKeys = null;
+let graphPickLength = null;
 let graphIdTick = 0;
 function graphMaybeRefreshIdPicker() {
   const wrap = document.getElementById('graphWrap');
   if (!wrap || wrap.style.display === 'none' || typeof frames === 'undefined') return;
-  if ([...frames.keys()].join() === graphIdKeys) return;
   const active = document.activeElement;
   if (active && ['graphPickId', 'graphPickByte', 'graphPickWidth', 'graphPickEndian'].includes(active.id)) return;
-  graphPopulateIdPicker();
+  if ([...frames.keys()].join() !== graphIdKeys) graphPopulateIdPicker();
+  else if (graphCurrentDlc() !== graphPickLength)
+    graphPopulateBytePicker(document.getElementById('graphPickId').value);
 }
 
 function graphPopulateIdPicker() {
@@ -306,6 +308,7 @@ function graphPopulateBytePicker(key) {
   if (!sel) return;
   const prev = sel.value;
   const dlc = graphCurrentDlc(key);
+  graphPickLength = dlc;
   const n = Math.max(1, dlc);
   let html = '';
   for (let i = 0; i < n; i++) html += `<option value="${i}">D${i}</option>`;
@@ -860,6 +863,8 @@ function graphCollect() {
   }));
 }
 function graphApply(arr) {
+  const picker = document.getElementById('graphPickId');
+  if (picker) graphUpdatePickNote(picker.value);
   graphSignals = [];
   graphColorIdx = 0;
   (arr || []).forEach(def => { if (def && def.frameKey) graphSignals.push(graphMakeSignal(def)); });
