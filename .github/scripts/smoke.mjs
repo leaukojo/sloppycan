@@ -837,6 +837,24 @@ const panels = await page.evaluate(async (P) => {
   ];
   const problems = [];
   try {
+    // The rudder overrides steering. Neither a direct vehicle swap nor a link
+    // restart may carry the previous boat's still-fresh order into a new session.
+    const boat = () => window.carlitoDebugInjectTelemetry(P.boat);
+    const order = () => window.carlitoUplinkIngestFrame(window.nmea2000RudderOrderFrame(50));
+    const rudder = window.carlitoUplinkSources.rudder;
+    boat();
+    order();
+    if (Math.round(rudder()) !== 50) problems.push('boat did not take a fresh rudder order');
+    window.carlitoDebugInjectTelemetry(P.truck);
+    if (rudder() !== undefined) problems.push('truck inherited boat rudder');
+    boat();
+    if (rudder() !== undefined) problems.push('old rudder returned after vehicle swap');
+    order();
+    window.carlitoDebugInjectTelemetry(null);
+    if (rudder() !== undefined) problems.push('rudder survived link end');
+    boat();
+    if (rudder() !== undefined) problems.push('rudder survived link restart');
+
     for (const [fam, ok] of CASES) {
       window.carlitoDebugInjectTelemetry(null);
       await sleep(50);

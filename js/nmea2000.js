@@ -398,8 +398,9 @@
     const out = [];
     const now = Date.now();
 
-    if (has(t, 'rudder_actual')) nfBoatAt = now;   // a boat is on the link (the rudder order's gate)
     const boat = nfBoat(t);
+    if (has(t, 'rudder_actual')) nfBoatAt = now;
+    else if (!boat && nfBoatAt) nfResetOrders();   // a vehicle swap can beat the rudder TTL
     if (slow) {                                                          // ~100 ms
       if (boat && has(t, 'heading')) out.push(nfHeading(t));
       if (boat && (has(t, 'lat') || has(t, 'lon'))) out.push(nfPosition(t));
@@ -467,6 +468,7 @@
     carries: NF_CARRIES,
     carriesFor: nfCarriesFor,
     pack: nfPack,
+    reset: nfResetOrders,
   });
 
   // ── The autopilot COMMANDS (contract `nav_mode` / `heading_cmd`, dir "in") ───
@@ -500,7 +502,8 @@
   function nfFastPacketFeed(sa, d) {
     const seq = d[0] >> 5, fc = d[0] & 0x1F;
     if (fc === 0) {
-      if (d.length < 2) { nfFpRx.delete(sa); return null; }   // no length byte: nothing to reassemble against
+      // Each counter fixes a byte offset. Only the final chunk may be short.
+      if (d.length < 2 || d.length < 2 + Math.min(6, d[1])) { nfFpRx.delete(sa); return null; }
       const st = { seq, total: d[1], next: 1, bytes: d.slice(2, 8) };
       if (st.bytes.length >= st.total) { nfFpRx.delete(sa); return st.bytes.slice(0, st.total); }
       nfFpRx.set(sa, st);
@@ -508,7 +511,9 @@
     }
     const st = nfFpRx.get(sa);
     if (!st || st.seq !== seq || st.next !== fc) { nfFpRx.delete(sa); return null; }
-    st.bytes.push(...d.slice(1, 8));
+    const needed = Math.min(7, st.total - st.bytes.length);
+    if (d.length < 1 + needed) { nfFpRx.delete(sa); return null; }
+    st.bytes.push(...d.slice(1, 1 + needed));
     st.next++;
     if (st.bytes.length < st.total) return null;
     nfFpRx.delete(sa);
@@ -531,6 +536,13 @@
   const NF_BOAT_GATE_MS = 300;   // a few telemetry ticks: a boat -> car swap must not steer the car
   let nfBoatAt = 0;
   const nfRudderOrder = { bus: undefined, at: 0 };
+  // Drop periodic steering and unfinished packets at a link boundary.
+  // Completed pilot commands latch like the control head's buttons.
+  function nfResetOrders() {
+    nfBoatAt = 0;
+    nfRudderOrder.bus = undefined;
+    nfFpRx.clear();
+  }
   function nfRudderLive() {
     const now = Date.now();
     if (now - nfBoatAt > NF_BOAT_GATE_MS) return undefined;
@@ -754,6 +766,20 @@
     const fps = nfFastPacket(127237, 2, 9, nfHeadingTrackControlPayload({ nav_mode_actual: 1, heading_target: 200 }));
     nfDecodeCommand(fps[0]); nfDecodeCommand(fps[2]);
     eq('a frame out of sequence drops the transfer', [nfPilot.navMode, nfPilot.headingCmd], [0, 90]);
+
+    // The last frame has padding. It must not make up for a byte missing
+    // from an earlier frame and shift the command fields.
+    for (const short of [0, 1, 2]) {
+      nfPilot.navMode = 0; nfPilot.headingCmd = 90;
+      fps.forEach((fr, i) => nfDecodeCommand(i === short ? { ...fr, dlc: 7, data: fr.data.slice(0, 7) } : fr));
+      eq('short pilot frame ' + short + ' drops the command', [nfPilot.navMode, nfPilot.headingCmd], [0, 90]);
+    }
+    nfDecodeCommand(fps[0]);
+    nfResetOrders();
+    fps.slice(1).forEach(fr => nfDecodeCommand(fr));
+    eq('link reset drops unfinished pilot command', [nfPilot.navMode, nfPilot.headingCmd], [0, 90]);
+    fps.forEach(fr => nfDecodeCommand(fr));
+    eq('complete pilot retry', [nfPilot.navMode, nfPilot.headingCmd], [1, 200]);
 
     // 7. The rudder order: 17.5 deg starboard (50 %) from the control head reads back as 50 %,
     //    only while a boat is on the link; the helm's own 127245 is skipped; a stale order declines.

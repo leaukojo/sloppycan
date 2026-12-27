@@ -88,3 +88,21 @@ The browser fixture in `.github/scripts/smoke.mjs` also checks a restored
 range and data filter, big-endian graph values, literal names and notes,
 selection after another ID arrives, and the preference after disconnect.
 Only synthetic frames and Demo were used. Adapter behavior remains untested.
+
+### Carlito and panels at `3b19b3d`
+
+Local synthetic telemetry reproduced two boat control failures in
+`js/nmea2000.js`.
+
+- A fresh 50% rudder order still overrode steering immediately after a
+  boat-to-truck swap and returned on a quick link restart. Drop the order
+  and partial pilot packets when leaving the boat or resetting the link.
+  Completed pilot settings keep their existing latched behavior.
+- A missing byte in the first PGN 127237 frame changed a 200° command to
+  15°. The receiver used final-frame padding to complete the shifted
+  payload. Require each chunk to carry its share of the declared length.
+
+The panel smoke fixture checks swaps and link restarts. The NMEA 2000
+self-test covers shortened first and middle frames, an interrupted command
+across reset and a complete retry alongside the own-address echo checks.
+No hardware, live CAN, generated contract or golden-frame changes.
