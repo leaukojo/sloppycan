@@ -254,3 +254,41 @@ passed. Synthetic data only, with no device or live connection.
 
 Seven of eleven marked pages revised. CANopen, DroneCAN, EV charging and
 XCP remain. The human review banners still apply.
+
+### CANopen and DroneCAN at `7f28984` — fourth teaching pass
+
+Both lessons ask what a recent status report can establish. All examples
+use invented messages or the local simulator.
+
+- **[CANopen](../../explainers/canopen-explainer.html)** treated the default
+  identifier split as fixed and made an emergency look like the last step
+  of a normal start. The conveyor puzzle separates a command, a reported
+  communication state and a reading. It compares a mapped two-byte count
+  with a product-code lookup and a segmented name. Demo node 5 emits six
+  PDO bytes, so the puzzle’s map is explicitly separate.
+- **[DroneCAN](../../explainers/dronecan-explainer.html)** relied on one
+  bit to distinguish three layouts and overstated what a matching CRC
+  guarantees. The new lesson checks the source as well as the service bit.
+  It separates uptime from the age of a position fix, tests a missing
+  middle frame and keeps reports from two motors apart. The allocation
+  section retains its existing fragment link.
+
+Compared CiA’s [network management](https://www.can-cia.org/can-knowledge/network-management/),
+[PDO](https://www.can-cia.org/can-knowledge/pdo-protocol) and
+[SDO](https://www.can-cia.org/can-knowledge/sdo-protocol/) descriptions
+with `js/canopen.js`. Used DroneCAN’s [transport rules](https://dronecan.github.io/Specification/4.1_CAN_bus_transport_layer/),
+[standard data types](https://dronecan.github.io/Specification/7._List_of_standard_data_types/)
+and [allocation procedure](https://dronecan.github.io/Specification/6._Application_level_functions/)
+alongside `js/dronecan-core.js` and `js/dronecan.js`.
+
+Local Chromium checks covered both themes at 360 and 1280 px, horizontal
+fit, all six link occurrences, the allocation target and answer reveals.
+Compared banners and scripts with the base. Checked CANopen identifiers,
+states, emergency code, product reply, four name segments and missing-entry
+abort. Verified DroneCAN status bytes, service IDs, three motor report
+tails and a complete transfer. Omitting the middle frame produced one
+toggle error and no completed report. The built-in DroneCAN self-test
+and static checks passed. No hardware or live traffic.
+
+Nine of eleven marked pages revised. EV charging and XCP remain.
+All human review notices still apply.

@@ -183,165 +183,190 @@ td.mono, th.mono { font-family: var(--mono); }
 <main>
 <div class="prose">
 
-  <h1>CANopen - a device network on top of CAN</h1>
+  <h1>CANopen · Has the conveyor stopped?</h1>
   <p class="lede">
-    CANopen (standardised as <strong>CiA 301</strong>) turns a raw CAN bus into a plug-and-play
-    network of up to <strong>127 nodes</strong>: motor drives, I/O blocks, sensors, controllers.
-    It defines what the 11-bit CAN identifiers <em>mean</em>, an <strong>object dictionary</strong>
-    in every device, and a handful of services (NMT, SYNC, EMCY, PDO, SDO, heartbeat). The
-    sloppyCAN CANopen tab decodes all of these and can actively read/write a node.
+    Imagine a model factory where a belt carries toy cars past a sensor.
+    The counter on the wall has frozen at 300. A light still flashes
+    each second as a message arrives from the sensor. Is the belt moving?
+    Let’s read the messages before we decide.
+  </p>
+  <p>
+    The counter, sensor and belt controller share a pair of wires called
+    a CAN bus. Each device on the network is a <strong>node</strong>.
+    CAN carries little packets called frames. Each has a numbered label
+    (an identifier, or ID) and room for data. <strong>CANopen</strong>
+    gives devices rules for using those labels and interpreting the data.
+    We’ll use classic CANopen (CiA 301) and invented examples.
   </p>
 
-  <h2>The COB-ID</h2>
-  <p>
-    CANopen just <strong>partitions the 11-bit CAN ID</strong>. The top 4 bits are a
-    <strong>function code</strong> (what kind of message), the low 7 bits are the
-    <strong>node-ID</strong> (1-127, or 0 for broadcast). Together they're called the
-    <strong>COB-ID</strong> (Communication Object Identifier).
-  </p>
+  <h2>Two messages from node 5</h2>
   <div class="card">
+    <p>State &nbsp; <code>705</code> carrying <code>05</code></p>
+    <p>Count &nbsp; <code>185</code> carrying <code>2C 01</code></p>
+  </div>
+  <p>
+    Both labels end in 5 for a reason. In the standard starting arrangement,
+    the heartbeat label is built by adding the node number to
+    <code>700</code>. The first outgoing process data label uses
+    <code>180</code> plus the node number. So the same sender can report
+    its state on <code>705</code> and its count on <code>185</code>.
+  </p>
+  <p>
+    We write these numbers in hexadecimal (hex). After 9 the digits go
+    A to F for ten to fifteen. Each pair in the data is a byte, a number
+    from 0 to 255. Keep the ID separate from those bytes.
+  </p>
+  <details class="card">
+    <summary>How can the reader split a label into two parts?</summary>
+    <p>In the predefined 11-bit layout, four switches (bits) select a
+    function and seven give a node number for these messages. Here’s
+    <code>185</code> in binary.</p>
     <div class="bits">
-      <div class="bitgrp"><div class="b fc"><span>10</span><span>9</span><span>8</span><span>7</span></div><div class="lbl">function code</div></div>
-      <div class="bitgrp"><div class="b nid"><span>6</span><span>5</span><span>4</span><span>3</span><span>2</span><span>1</span><span>0</span></div><div class="lbl">node-ID (1–127)</div></div>
+      <div class="bitgrp">
+        <div class="b fc"><span>0</span><span>0</span><span>1</span><span>1</span></div>
+        <div class="lbl">Function 3</div>
+      </div>
+      <div class="bitgrp">
+        <div class="b nid"><span>0</span><span>0</span><span>0</span><span>0</span><span>1</span><span>0</span><span>1</span></div>
+        <div class="lbl">Node 5</div>
+      </div>
     </div>
-    <p style="margin:6px 0 0"><code>node = id &amp; 0x7F</code> &nbsp;·&nbsp; <code>fc = (id &gt;&gt; 7) &amp; 0xF</code></p>
-  </div>
-  <p>This fixed assignment is the <strong>predefined connection set</strong>:</p>
-  <table>
-    <thead><tr><th class="mono">COB-ID</th><th>Message</th><th>Direction</th></tr></thead>
-    <tbody>
-      <tr><td class="mono">0x000</td><td><strong>NMT</strong> node control</td><td>master → all (broadcast)</td></tr>
-      <tr><td class="mono">0x080</td><td><strong>SYNC</strong></td><td>broadcast</td></tr>
-      <tr><td class="mono">0x080 + node</td><td><strong>EMCY</strong> (emergency)</td><td>node →</td></tr>
-      <tr><td class="mono">0x100</td><td>TIME stamp</td><td>broadcast</td></tr>
-      <tr><td class="mono">0x180 / 0x280 / 0x380 / 0x480 + node</td><td><strong>TPDO</strong> 1–4 (transmit process data)</td><td>node →</td></tr>
-      <tr><td class="mono">0x200 / 0x300 / 0x400 / 0x500 + node</td><td><strong>RPDO</strong> 1–4 (receive process data)</td><td>→ node</td></tr>
-      <tr><td class="mono">0x580 + node</td><td><strong>SDO</strong> response (server → client)</td><td>node →</td></tr>
-      <tr><td class="mono">0x600 + node</td><td><strong>SDO</strong> request (client → server)</td><td>→ node</td></tr>
-      <tr><td class="mono">0x700 + node</td><td><strong>Heartbeat</strong> / NMT error control</td><td>node →</td></tr>
-    </tbody>
-  </table>
-  <p class="note">Classification is pure arithmetic, no payload inspection needed. The one
-    wrinkle: <code>0x080</code> is SYNC when the node bits are zero, and an EMCY from
-    <code>node</code> otherwise.</p>
+    <p>Seven bits give 128 patterns. Nodes use numbers 1 to 127.
+    A device can have some of its communication object identifiers
+    (COB-IDs) changed. Check the configuration before relying on this shortcut.</p>
+  </details>
 
-  <h2>NMT - the network state machine</h2>
+  <h2>What does the flashing light prove?</h2>
   <p>
-    Every node is in one of a few states. The NMT master flips them with a 2-byte broadcast on
-    <code>0x000</code>: <code>byte0 = command</code>, <code>byte1 = target node</code>
-    (<code>0</code> = all nodes).
+    Our sensor sends a regular <strong>heartbeat</strong>. On ID
+    <code>705</code> the data byte <code>05</code> means operational.
+    The matching fives are a coincidence. Node 8 would report the same
+    state with <code>05</code> on <code>708</code>.
   </p>
-  <div class="card">
-    <div class="lane">NMT - master → all (0x000)</div>
-    <div class="frame">
-      <div class="cell cs">01<small>Start</small></div>
-      <div class="cell id">05<small>node 5</small></div>
-    </div>
-    <table style="margin-top:10px">
-      <thead><tr><th class="mono">Cmd</th><th>Effect</th></tr></thead>
-      <tbody>
-        <tr><td class="mono">0x01</td><td>Start → <span class="chip oper">Operational</span> (PDOs flow)</td></tr>
-        <tr><td class="mono">0x02</td><td>Stop → <span class="chip stop">Stopped</span> (only NMT + heartbeat)</td></tr>
-        <tr><td class="mono">0x80</td><td>Enter <span class="chip preop">Pre-Operational</span> (SDO yes, PDO no)</td></tr>
-        <tr><td class="mono">0x81</td><td>Reset Node</td></tr>
-        <tr><td class="mono">0x82</td><td>Reset Communication</td></tr>
-      </tbody>
-    </table>
-  </div>
-  <p>Each node announces its current state in its <strong>heartbeat</strong> (<code>0x700+node</code>,
-    1 byte): <code>0x00</code> Boot-up, <code>0x04</code> Stopped, <code>0x05</code> Operational,
-    <code>0x7F</code> Pre-Operational. The tab's node map colours the chip from this byte.</p>
-
-  <h2>EMCY - emergency messages</h2>
-  <p>When a device faults it broadcasts an 8-byte EMCY on <code>0x080+node</code>:</p>
-  <div class="card">
-    <div class="lane">EMCY - node → (0x080 + node)</div>
-    <div class="frame">
-      <div class="cell data">30 81<small>error code (LE)</small></div>
-      <div class="cell flag">11<small>error register</small></div>
-      <div class="cell">00 00 00 00 00<small>manufacturer-specific</small></div>
-    </div>
-  </div>
-  <ul>
-    <li><strong>Error code</strong> (bytes 0-1, little-endian): the high byte is a class:
-      <code>0x10xx</code> generic, <code>0x20xx</code> current, <code>0x30xx</code> voltage,
-      <code>0x40xx</code> temperature, <code>0x81xx</code> communication. Some full codes are
-      named: <code>0x8110</code> CAN overrun, <code>0x8130</code> heartbeat error,
-      <code>0x8140</code> recovered from bus-off.</li>
-    <li><strong>Error register</strong> (byte 2, object <code>0x1001</code>): a bitfield,
-      bit 0 generic, 1 current, 2 voltage, 3 temperature, 4 communication, 5 device-profile,
-      7 manufacturer.</li>
-  </ul>
-
-  <h2>SDO - the read/write channel</h2>
-  <p>
-    The <strong>Service Data Object</strong> protocol reads and writes any entry in a node's
-    object dictionary. Every SDO frame is 8 bytes; an expedited or initiate frame holds a <strong>command specifier</strong>, the
-    16-bit <strong>index</strong> (LE), an 8-bit <strong>sub-index</strong>, then data.
-  </p>
-  <div class="card">
-    <div class="lane">Read request - client → server (0x600 + node)</div>
-    <div class="frame">
-      <div class="cell cs">40<small>upload req</small></div>
-      <div class="cell id">00 10<small>index 0x1000</small></div>
-      <div class="cell id">00<small>sub</small></div>
-      <div class="cell">00 00 00 00<small>-</small></div>
-    </div>
-    <div class="lane">Read response (expedited) - server → client (0x580 + node)</div>
-    <div class="frame">
-      <div class="cell cs">43<small>4 data bytes</small></div>
-      <div class="cell id">00 10<small>index</small></div>
-      <div class="cell id">00<small>sub</small></div>
-      <div class="cell data">91 01 02 00<small>value (LE)</small></div>
-    </div>
-  </div>
-  <p><strong>Expedited</strong> transfers carry ≤ 4 data bytes in that single response frame. The
-    command byte encodes the size: <code>0x43</code> = 4 bytes, <code>0x47</code> = 3,
-    <code>0x4B</code> = 2, <code>0x4F</code> = 1. A <strong>write</strong> mirrors this:
-    <code>0x2n</code> request (<code>0x23/0x27/0x2B/0x2F</code>) → <code>0x60</code> confirm.</p>
-  <h3>Segmented transfers</h3>
-  <p>Longer values (a device name, say) don't fit in one frame. The server answers the read
-    request with an <strong>initiate</strong> (<code>0x41</code>) carrying the total size, then the
-    client pulls 7 bytes at a time with segment requests (<code>0x60</code>/<code>0x70</code>,
-    a toggling bit), until a segment arrives with the <strong>last</strong> flag set. The tab
-    reassembles the pieces and shows the value as text + hex.</p>
-  <h3>Aborts</h3>
-  <p>If a request can't be served, the server replies with <code>0x80</code> and a 4-byte
-    <strong>abort code</strong> (LE). Common ones: <code>0x06020000</code> object doesn't exist,
-    <code>0x06010002</code> attempt to write a read-only object, <code>0x06090011</code> sub-index
-    doesn't exist, <code>0x06070010</code> type/length mismatch, <code>0x08000000</code> general.</p>
-  <p class="note warn"><strong>Active SDO is not read-only.</strong> A download (write) changes the
-    node's object dictionary, and an NMT Stop halts its PDOs. The tab gates every transmit on a
-    live bus, the listen-only checkbox being off, and a one-time session confirm; writes add their
-    own confirm. Point it only at a bench network you control. <strong>One SDO transaction is in
-    flight at a time</strong> per node, segmented transfers must not interleave.</p>
-
-  <h2>PDO - process data</h2>
-  <p>
-    TPDO/RPDO carry the actual application data, motor speed, I/O states, with
-    <strong>no protocol header at all</strong>. Which bytes mean what is defined by the device's
-    <strong>PDO mapping</strong> objects (<code>0x1600</code>/<code>0x1A00</code>...) in its object
-    dictionary. Without that mapping (readable over SDO or taken from the device's EDS file, but never inside the PDO itself) a
-    sniffer can only show <strong>which PDO of which node</strong> plus the <strong>raw
-    bytes</strong>. That's what the tab does; user-supplied mappings are future work.
-  </p>
-
-  <h2>A session, end to end</h2>
   <div class="states">
-    <span class="pill"><span class="k">1</span> node boots → heartbeat Boot-up</span>
+    <span class="pill"><span class="k">00</span> Boot-up</span>
     <span class="arrow">→</span>
-    <span class="pill"><span class="k">2</span> Pre-Op (configure via SDO)</span>
+    <span class="pill"><span class="k">7F</span> Pre-operational</span>
     <span class="arrow">→</span>
-    <span class="pill"><span class="k">3</span> NMT Start</span>
-    <span class="arrow">→</span>
-    <span class="pill"><span class="k">4</span> Operational - PDOs + SYNC flow</span>
-    <span class="arrow">→</span>
-    <span class="pill"><span class="k">5</span> EMCY on fault</span>
+    <span class="pill"><span class="k">05</span> Operational</span>
   </div>
-  <p class="note"><strong>Try it with no hardware:</strong> turn on <strong>Demo</strong> mode and
-    open the CANopen tab. Two simulated nodes emit heartbeats and a TPDO; the SDO client can read
-    <code>0x1000</code> (device type, expedited) and <code>0x1008</code> (device name, segmented),
-    and NMT buttons flip a node's state live in the node map.</p>
+  <p>
+    After initialising, the sensor sends a one-off boot-up message.
+    In the pre-operational state it can answer questions about its settings.
+    In the operational state it can also exchange process data.
+    A stopped node (<code>04</code>) can still send a heartbeat.
+    These states describe communication. A belt can stand still in any of them.
+  </p>
+  <details class="card">
+    <summary>A monitor shows ID 000 with data 01 05. Did node 5 start?</summary>
+    <p>This is a network management (NMT) command. The first byte asks
+    for a start and the second selects node 5. It tells us what the
+    manager requested. Look for a later heartbeat from node 5 to see
+    the state it actually reports.</p>
+  </details>
+
+  <h2>Where is the number 300?</h2>
+  <p>
+    A <strong>Process Data Object</strong> (PDO) carries values that devices
+    share while they work. Our sensor’s first transmit PDO (TPDO1) has
+    a map agreed with the display. It says “car count, two bytes, smaller
+    units first”. This arrangement saves space because the sensor needn’t
+    explain the layout every time. A receiver uses a receive PDO (RPDO)
+    to take in the values it needs.
+  </p>
+  <div class="card">
+    <p><code>2C</code> means 2 × 16 + 12 = 44. The next byte counts
+    groups of 256 because the first byte rolls back to zero after 255.</p>
+    <p><code>2C 01</code> gives 44 + 1 × 256 = <strong>300 cars</strong>.</p>
+  </div>
+  <p>
+    A device may send a PDO on a change, on a timer or in step with a
+    synchronisation message (SYNC). Our model sends one every second.
+    That detail matters. Silence between changes could be normal for a
+    different sensor.
+  </p>
+  <details class="card">
+    <summary>The next frame on 185 carries 2D 01. The wall still says 300. What would you check?</summary>
+    <p>Hex D is thirteen, so the new count is 301. The sensor reported
+    another car. Check whether the display received the update and used
+    the same map. To check the belt itself, watch a marked spot on it.
+    Even a changing count could come from a faulty sensor.</p>
+  </details>
+
+  <h2>How do you ask just one question?</h2>
+  <p>
+    Each node keeps an <strong>object dictionary</strong>, like a catalogue
+    with numbered entries. An index finds the entry and a sub-index picks
+    an item within it. A <strong>Service Data Object</strong> (SDO) lets a
+    client ask the node for a particular item. Access rules say which
+    entries it may read or change.
+  </p>
+  <p>
+    Here’s a separate example from sloppyCAN’s simulated node 5.
+    We want its product code, item 02 in the identity entry 1018.
+    The default request ID is hex 600 + 5 and the reply ID is hex 580 + 5.
+  </p>
+  <div class="card">
+    <p>Question on <code>605</code> &nbsp; <code>40 18 10 02 00 00 00 00</code></p>
+    <p>Answer on <code>585</code></p>
+    <div class="frame">
+      <div class="cell cs">43<small>reply</small></div>
+      <div class="cell id">18<small>index</small></div>
+      <div class="cell id">10<small>index</small></div>
+      <div class="cell flag">02<small>item</small></div>
+      <div class="cell data">0C<small>value</small></div>
+      <div class="cell data">00<small>value</small></div>
+      <div class="cell data">00<small>value</small></div>
+      <div class="cell data">00<small>value</small></div>
+    </div>
+  </div>
+  <p>
+    <code>40</code> asks to read. Both sides put the smaller part of the
+    index first, giving <code>18 10</code>. The reply repeats the index
+    and item so we can check what it answers. <code>43</code> says all
+    four value bytes are here. Only the lowest byte is non-zero, so the
+    product code is hex 0C, or twelve. This short transfer is called expedited.
+  </p>
+  <details class="card">
+    <summary>How does a 22-character device name fit?</summary>
+    <p>In Demo, entry <code>1008</code>, item <code>00</code>, holds
+    “sloppyCAN CANopen node”. The first reply starts with <code>41</code>
+    and gives the length. The client then asks for segments. Each reply
+    uses one byte for control, leaving seven for text. One bit alternates
+    so the reader can spot an unexpected repeat.</p>
+    <p>Three segments hold 21 characters. A fourth carries the final
+    letter. The opening reply is separate from those four.</p>
+  </details>
+  <details class="card">
+    <summary>Why bother with two ways of getting data?</summary>
+    <p>Imagine asking the sensor for its count every second. Each time,
+    you’d send a question, wait for an answer and read the entry number
+    again. With a mapped PDO, one short update can feed the wall display
+    and a second counter at once. An SDO is useful when you need a
+    particular detail, like the product code, just once.</p>
+  </details>
+
+  <h2>Whose problem is it?</h2>
+  <p>
+    An SDO reply starting with <code>80</code> means the transaction
+    stopped. For instance, the reason bytes <code>00 00 02 06</code>
+    give code <code>06020000</code>, meaning the entry doesn’t exist.
+    That tells us about the question we asked.
+  </p>
+  <p>
+    A device can also announce a problem without a question. In Demo,
+    node 8 sends an emergency message (EMCY) on <code>088</code>.
+    Its first two bytes <code>30 81</code> give error code <code>8130</code>,
+    a monitoring or heartbeat problem. Node 8 is the reporter. We’d need
+    more evidence to say which device went quiet.
+  </p>
+  <p class="note">
+    With hardware disconnected, the CANopen tab in Demo shows simulated
+    nodes 5 and 8. Look for <code>705</code> and <code>185</code>.
+    The demo uses six data bytes on 185. Our two-byte car counter map
+    belongs only to the puzzle. Next, see how
+    <a href="dronecan-explainer.html" style="color:var(--blue)">DroneCAN reports health and mode separately</a>.
+  </p>
 
 </div>
 </main>
