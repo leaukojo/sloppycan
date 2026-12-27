@@ -214,7 +214,7 @@
     sock.onmessage = (ev) => { if (ws === sock) onMessage(ev); };
     sock.onclose = () => {                 // also follows every onerror
       if (ws !== sock) return;             // a deliberate close from setEnabled(false)
-      ws = null; outBatch = [];
+      ws = null; resetQueues();
       if (wasOpen) say('Script link lost - retrying', 'warn');
       scheduleRetry();
     };
@@ -228,13 +228,19 @@
     setStatus('retrying');
   }
 
+  // An unexpected relay loss ends the session just like Disconnect. The
+  // previous drain may still be awaiting a write when the retry connects.
+  function resetQueues() {
+    rxQueue.length = 0; outBatch = [];
+    drainGen++; draining = false;
+  }
+
   function setEnabled(on) {
     enabled = on;
     if (on) { attempt = 0; connect(); return; }
     clearTimeout(retryTimer); retryTimer = null;
     if (ws) { const s = ws; ws = null; s.close(); }
-    rxQueue.length = 0; outBatch = [];
-    drainGen++; draining = false;
+    resetQueues();
     setStatus('off');
   }
 

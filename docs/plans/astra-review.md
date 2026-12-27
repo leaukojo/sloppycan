@@ -106,3 +106,22 @@ The panel smoke fixture checks swaps and link restarts. The NMEA 2000
 self-test covers shortened first and middle frames, an interrupted command
 across reset and a complete retry alongside the own-address echo checks.
 No hardware, live CAN, generated contract or golden-frame changes.
+
+### Scripting and bridge at `00eeb86`
+
+Two mocked reconnects in `.github/scripts/smoke.mjs` held a write open
+through disconnect and released it after the replacement session started.
+
+- `js/script-link.js` · An unexpected WebSocket close left the retry waiting
+  on the old drain. Its queued second frame then arrived ahead of the new
+  session's frames. Discard queued work and invalidate the drain on socket
+  loss just as on manual disconnect. The fixture checks dotted data, CRLF,
+  RTR length, late socket messages, ordering and echo suppression.
+- `js/carlito-bridge.js` · The remaining frame in a batch and another queued
+  ID were sent after reconnect. Clear pending telemetry before closing the
+  device and prevent an older drain from continuing or releasing the new
+  session's drain.
+
+Focused checks passed with a fake WebSocket and a mocked SLCAN send.
+These checks cover application queues. They cannot cancel a write already
+handed to a device. No live tunnel, vehicle or hardware was used.

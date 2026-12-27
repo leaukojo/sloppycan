@@ -158,6 +158,12 @@ window.addEventListener('message', (e) => {
 
 // Named disconnectSerial so the transport pumps (which call it on read error) reach it.
 async function disconnectSerial() {
+  // Stop accepting telemetry before awaiting device close. An in-flight
+  // batch belongs to this connection even if its write settles after reopen.
+  busIsOpen = false;
+  txGeneration++;
+  txLatest.clear();
+  txDraining = false;
   pendingBusOpen = false; clearTimeout(busOpenTimer); busOpenTimer = null;   // cancel any deferred bus open
   if (usbSerDev) {
     if (connMode === 'gsusb') { try { await gsSetMode(false, false); } catch (e) {} }
@@ -169,7 +175,7 @@ async function disconnectSerial() {
     try { if (p) await p.close(); } catch (_) {}
     reader = null;
   }
-  busIsOpen = false; frameBuffer = ''; termBuffer = ''; bytesReceived = 0;
+  frameBuffer = ''; termBuffer = ''; bytesReceived = 0;
   connMode = 'serial';
   if (window.ramnStop) window.ramnStop();
   // Close Carlito so the game (audio + CPU) stops.
@@ -215,7 +221,7 @@ function setConnectedUI(connected) {
 // A newer batch for an id replaces an unsent older one whole, and the drain starts on that
 // microtask, once the batch is complete.
 const txLatest = new Map();   // id → { batch, frames } awaiting send
-let txDraining = false, txBatch = 0, txBatchOpen = false;
+let txGeneration = 0, txDraining = false, txBatch = 0, txBatchOpen = false;
 
 window.canForward = function (frame) {
   const txReady = busIsOpen && (port || usbSerDev) && !document.getElementById('listenOnly').checked;
@@ -235,9 +241,10 @@ window.canForward = function (frame) {
 };
 
 async function drainDownlink() {
+  const gen = txGeneration;
   txDraining = true;
   try {
-    while (txLatest.size && busIsOpen && (port || usbSerDev)) {
+    while (gen === txGeneration && txLatest.size && busIsOpen && (port || usbSerDev)) {
       const id = txLatest.keys().next().value;   // oldest pending id (Map keeps insertion order)
       const { frames } = txLatest.get(id);
       txLatest.delete(id);
@@ -251,13 +258,16 @@ async function drainDownlink() {
           } else {
             await sendCommand(slcanEncode(frame.id, !!frame.isExt, !!frame.isRtr, frameDlc(frame), frame.data));   // serialized in can-link.js
           }
+          if (gen !== txGeneration) return;
           txCount++;
         }
       } catch (e) { break; }   // device closed / stalled mid-send - stop; a later frame restarts us
     }
   } finally {
-    txDraining = false;
-    if (txLatest.size && busIsOpen && (port || usbSerDev)) drainDownlink();   // frames arrived during await
+    if (gen === txGeneration) {
+      txDraining = false;
+      if (txLatest.size && busIsOpen && (port || usbSerDev)) drainDownlink();   // frames arrived during await
+    }
   }
 }
 

@@ -169,6 +169,67 @@ const lost = await page.evaluate(async (P) => {
 }, PAYLOADS);
 for (const l of lost) fail(where, l);
 
+// Hold a mock write across disconnect. Neither the rest of its multi-frame
+// batch nor another queued ID may follow the first fresh frame on reconnect.
+where = 'bridge reconnect';
+for (const issue of await page.evaluate(async () => {
+  const issues = [], sent = [];
+  let release;
+  const held = new Promise(r => { release = r; });
+  sendCommand = line => { sent.push(line); return sent.length === 1 ? held : Promise.resolve(); };
+  const put = (id, value) => window.canForward({ id, data: [value] });
+  put(1, 1); put(1, 2); put(2, 3);
+  await Promise.resolve();
+  await disconnectSerial();
+  port = {}; busIsOpen = true;
+  put(3, 4);
+  await Promise.resolve();
+  if (sent.join() !== 't001101,t003104') issues.push('new bridge blocked by old write: ' + sent);
+  release();
+  await new Promise(r => setTimeout(r, 0));
+  if (sent.join() !== 't001101,t003104') issues.push('replayed old bridge frames: ' + sent);
+  return issues;
+})) fail(where, issue);
+
+where = 'script link reconnect';
+await load('index.html');
+for (const issue of await page.evaluate(async () => {
+  const issues = [], seen = [], sockets = [], sent = [];
+  window.WebSocket = class {
+    static OPEN = 1;
+    constructor() { sockets.push(this); }
+    open() { this.readyState = 1; this.onopen(); }
+    close() { this.readyState = 3; this.onclose(); }
+    send(lines) { sent.push(lines); }
+  };
+  let release;
+  const held = new Promise(r => { release = r; });
+  window.canForward = f => {
+    window.scriptLinkFrame(f); // synchronous echo must be suppressed
+    seen.push(f.isRtr ? 'R' + f.dlc : f.data.join('.'));
+    if (seen.length === 1) return held;
+  };
+  document.getElementById('scriptBtn').click();
+  const toggle = document.querySelector('.sl-toggle');
+  toggle.click();
+  const first = sockets[0];
+  first.open();
+  first.onmessage({ data: '123#01\n123#02\n' });
+  first.close();
+  // Trigger the foreground retry without waiting for backoff.
+  document.dispatchEvent(new Event('visibilitychange'));
+  const next = sockets[1];
+  next.open();
+  first.onmessage({ data: '123#03\n' });
+  next.onmessage({ data: '123#04.05\r\n123#R4\n' });
+  if (seen.join() !== '1,4.5,R4') issues.push('retry blocked by old script write: ' + seen);
+  release();
+  await new Promise(r => setTimeout(r, 0));
+  if (seen.join() !== '1,4.5,R4' || sent.length) issues.push('stale or echoed script frames: ' + seen + '/' + sent);
+  toggle.click();
+  return issues;
+})) fail(where, issue);
+
 where = 'load index.html';
 await load('index.html');
 await checkHandlers('handlers (index.html)');
