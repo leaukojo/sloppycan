@@ -180,176 +180,170 @@ td.mono, th.mono { font-family: var(--mono); }
 <main>
 <div class="prose">
 
-  <h1>How EV Charging Talks</h1>
+  <h1>EV charging · Why are there three answers?</h1>
   <p class="lede">
-    People lump "EV charging protocols" together, but they live on completely different
-    wires. Only <strong>one of the three</strong>, CHAdeMO, puts decodable traffic on a
-    CAN bus. Here's why a CAN adapter sees CHAdeMO and nothing else.
+    A charging station offers 125 amps. The car asks for 120.
+    The station says it’s supplying 119. Which number tells you how
+    quickly energy is reaching the car? We’ll follow a simulated charge
+    and find the other number we need. No equipment is needed.
   </p>
 
-  <div class="card">
-    <table>
-      <thead><tr><th>Protocol</th><th>What it is</th><th>Physical layer</th><th>On CAN?</th></tr></thead>
-      <tbody>
-        <tr><td><strong>SAE J1772</strong></td><td>AC connector + pilot signaling</td><td>Analog PWM on Control Pilot</td><td><span class="bus nocan">No</span></td></tr>
-        <tr><td><strong>ISO 15118</strong></td><td>"V2G" smart / Plug &amp; Charge</td><td>PLC (HomePlug GP) over CP line</td><td><span class="bus nocan">No</span></td></tr>
-        <tr><td><strong>CHAdeMO</strong></td><td>DC fast charging</td><td>Dedicated 500 kbit/s CAN</td><td><span class="bus can">Yes</span></td></tr>
-      </tbody>
-    </table>
-  </div>
-
-  <!-- ─────────────────────────── J1772 ─────────────────────────── -->
-  <h2>SAE J1772, Analog Pilot Signaling <span class="bus nocan">not CAN</span></h2>
+  <h2>What are the car and station agreeing on?</h2>
   <p>
-    J1772 (the "J-plug") is the North-American AC connector. The charging conversation
-    runs over two <strong>analog</strong> wires, not digital messaging:
+    Imagine filling a bottle from a tap. The tap has a maximum flow,
+    you can ask for a slower flow, and the flow you measure can change
+    while you adjust it. Electric <strong>current</strong> measures how
+    much electric charge passes each second. We measure it in amperes,
+    usually called amps (A).
   </p>
-  <ul>
-    <li><strong>Control Pilot (CP)</strong>: a <strong>1 kHz square wave</strong> from the
-      charger (EVSE). Its <strong>duty cycle encodes the available current</strong>, and the
-      car pulls the CP voltage down through a diode and resistor to announce its state.</li>
-    <li><strong>Proximity Pilot (PP)</strong>: a resistor ladder that tells the car a plug
-      is seated and whether its latch button is pressed. (On the European Type 2 plug, PP also
-      encodes the cable's current rating.)</li>
-  </ul>
-
-  <h3>Control Pilot: duty cycle to amps</h3>
-  <p>For most of the range the rule is linear: <code>available A = duty% × 0.6</code>.
-    Above 85% a second, steeper linear rule takes over, 96–97% means a flat 80 A, and past 97% it stops encoding a
-    number at all.</p>
-  <div class="lane">CP, 1 kHz, ~50% duty ≈ 30 A available</div>
-  <div class="pwm">
-    <div class="hi"></div><div class="lo"></div>
-    <div class="hi"></div><div class="lo"></div>
-    <div class="hi"></div><div class="lo"></div>
-    <div class="hi"></div><div class="lo"></div>
-  </div>
-  <table>
-    <thead><tr><th>Duty cycle</th><th>Meaning</th></tr></thead>
-    <tbody>
-      <tr><td class="mono">10% – 85%</td><td>Available current = duty × 0.6 A (e.g. 50% → 30 A)</td></tr>
-      <tr><td class="mono">85% – 96%</td><td>Available current = (duty − 64) × 2.5 A (e.g. 90% → 65 A)</td></tr>
-      <tr><td class="mono">96% – 97%</td><td>80 A</td></tr>
-      <tr><td class="mono">5%</td><td>Digital communication required (ISO 15118 / DIN handshake)</td></tr>
-      <tr><td class="mono">&lt; 3% or &gt; 97% (incl. steady +12 V)</td><td>No charging allowed / not ready</td></tr>
-    </tbody>
-  </table>
-
-  <h3>Pilot States</h3>
-  <div class="states">
-    <span class="pill"><span class="k">A</span> 12 V, not connected</span>
-    <span class="arrow">→</span>
-    <span class="pill"><span class="k">B</span> 9 V, connected, not ready</span>
-    <span class="arrow">→</span>
-    <span class="pill"><span class="k">C</span> 6 V, charging</span>
-    <span class="arrow">→</span>
-    <span class="pill"><span class="k">D</span> 3 V, charging, ventilation</span>
-  </div>
-  <p class="note warn"><strong>Why a CAN tap sees nothing:</strong> the entire J1772
-    handshake is voltage levels and a PWM duty cycle on two analog pins. There are no CAN
-    frames. You'd need an oscilloscope on CP/PP, not a CAN adapter.</p>
-
-  <!-- ─────────────────────────── ISO 15118 ─────────────────────────── -->
-  <h2>ISO 15118, "V2G" Smart Charging <span class="bus nocan">not CAN</span></h2>
   <p>
-    ISO 15118 is the digital layer behind <strong>Plug &amp; Charge</strong> (the car
-    authenticates and bills automatically) and high-power DC under CCS. It reuses J1772's
-    CP wire, but instead of a simple PWM it runs a full networking stack <em>through</em>
-    that wire:
+    The station has limits. So does the car. Its battery management
+    system watches things like cell temperature and how full the battery
+    is. As a cell approaches its upper voltage limit, the car may ask for
+    less current to keep the voltage within bounds. That’s one reason the
+    last part of a charge can take longer than you might expect.
   </p>
-  <ul>
-    <li><strong>SLAC</strong>: Signal-Level Attenuation Characterization pairs the car to
-      the right charger over the CP line.</li>
-    <li><strong>HomePlug Green PHY (PLC)</strong>: power-line communication modulates a
-      high-frequency carrier onto CP. This is the physical layer, <em>not</em> CAN.</li>
-    <li><strong>IPv6 / TCP / TLS</strong>: a real IP stack rides the PLC link.</li>
-    <li><strong>EXI-encoded XML</strong>: the application messages (SessionSetup,
-      ServiceDiscovery, charge loop, certificates) are XML, binary-packed with EXI.</li>
-  </ul>
+  <p>
+    A battery charges with direct current (DC), which flows one way.
+    The electricity grid supplies alternating current (AC), which keeps
+    changing direction. During AC charging, a charger inside the car converts
+    AC to DC. At a DC fast charger, equipment outside the car does that job.
+    Let’s compare three ways the equipment can talk.
+  </p>
+
+  <h2>How does a pulse say “up to 30 amps”?</h2>
+  <p>
+    In basic AC charging under SAE J1772, the station sends a signal
+    called the <strong>control pilot</strong>. During this example it
+    repeats 1,000 times a second. The fraction of each cycle spent high
+    is called the <strong>duty cycle</strong>. Changing that fraction
+    lets the station announce a current limit.
+  </p>
   <div class="card">
-    <div class="lane">ISO 15118 stack, top to bottom</div>
+    <p>One cycle lasts a thousandth of a second, or one millisecond (ms).</p>
+    <div style="display:flex;text-align:center;font-family:var(--mono);font-size:12px">
+      <div style="flex:1;border-top:4px solid var(--green);border-right:2px solid var(--green);padding:12px 0">High · 0.5 ms</div>
+      <div style="flex:1;border-bottom:4px solid var(--green);padding:12px 0">Low · 0.5 ms</div>
+    </div>
+    <p>Half the cycle is high, so the duty cycle is 50%.
+    In the 10% to 85% range, multiply the percentage number by 0.6.
+    That gives <strong>50 × 0.6 = 30 A available</strong>.</p>
+  </div>
+  <details class="card">
+    <summary>What if the pulse is high for 0.4 ms and the car can draw only 16 A?</summary>
+    <p>The station offers 40 × 0.6 = 24 A. The car’s own limit is lower,
+    so it can draw at most 16 A. The pilot alone can’t tell us how much
+    it actually draws.</p>
+  </details>
+  <p>
+    The car can also change the voltage level the station sees on the
+    pilot. That lets the station distinguish a connected car from one
+    ready to charge. A separate proximity signal can tell the car about
+    the plug and its latch. These signals have different jobs from the
+    wires carrying charging power.
+  </p>
+
+  <h2>Why doesn’t a 5% pulse mean 3 amps?</h2>
+  <p>
+    The arithmetic has limits. In the wired Combined Charging System
+    (CCS) example here, 5% signals that the car and station need a digital
+    conversation. A higher-frequency signal shares the pilot connection.
+    This technique is called power line communication (PLC).
+  </p>
+  <p>
+    The ISO 15118 family of standards describes how the two sides can
+    exchange messages, such as which charging services they support.
+    With <strong>Plug &amp; Charge</strong>, a digital certificate can
+    identify a charging contract so the station can check whether charging
+    is authorised. Both sides need to support the feature.
+  </p>
+  <p>
+    Neither the simple pulse nor that PLC conversation is a CAN message.
+    A car might pass related information between its own computers over
+    CAN, but that would be a separate conversation.
+  </p>
+
+  <h2>Where can we see all three currents?</h2>
+  <p>
+    <strong>CHAdeMO</strong> is a DC charging system that uses a dedicated
+    CAN network between the car and station. CAN carries short packets
+    called frames. Each frame has an identifier (ID) that tells the reader
+    how to interpret its data. Here are three frames from one run of
+    sloppyCAN’s CHAdeMO Demo, in the order we need them.
+  </p>
+  <div class="card">
+    <p><strong>108 · Station’s available output</strong></p>
+    <p><code>00 F4 01 7D F4 01 00 00</code></p>
+    <p><strong>102 · Car’s request</strong></p>
+    <p><code>02 9A 01 78 00 01 32 00</code></p>
+    <p><strong>109 · Station’s report</strong></p>
     <div class="frame">
-      <div class="cell data" style="min-width:120px">EXI XML app msgs<small>SessionSetup…</small></div>
-      <div class="cell flag" style="min-width:90px">TLS / TCP<small>Plug &amp; Charge certs</small></div>
-      <div class="cell id" style="min-width:80px">IPv6<small>link-local</small></div>
-      <div class="cell proto" style="min-width:130px">HomePlug Green PHY<small>PLC over CP wire</small></div>
+      <div class="cell proto">02<small>version</small></div>
+      <div class="cell data">98<small>volts</small></div>
+      <div class="cell data">01<small>volts</small></div>
+      <div class="cell flag">77<small>amps</small></div>
+      <div class="cell">00<small>other</small></div>
+      <div class="cell id">05<small>status</small></div>
+      <div class="cell">00<small>time</small></div>
+      <div class="cell">15<small>time</small></div>
     </div>
   </div>
-  <p class="note warn"><strong>Why a CAN tap sees nothing:</strong> ISO 15118 is Ethernet-
-    over-powerline with IPv6 and TLS on top. It never touches the vehicle CAN bus, so a CAN
-    adapter can't decode it. Sniffing it needs a Green PHY / HomePlug interface.</p>
-
-  <!-- ─────────────────────────── CHAdeMO ─────────────────────────── -->
-  <h2>CHAdeMO, DC Fast Charging <span class="bus can">on CAN</span></h2>
   <p>
-    CHAdeMO is the one that puts real, decodable traffic on a CAN bus. The DC charge
-    connector carries its <strong>own dedicated CAN at 500 kbit/s</strong>, separate from
-    the vehicle's main bus, using fixed <strong>11-bit</strong> IDs. The car and charger
-    negotiate limits, then trade dynamic status every <strong>~100 ms</strong> while
-    current flows.
+    Each pair of data symbols is one byte. The IDs and bytes use hexadecimal
+    (hex). The left digit of a byte counts sixteens and A to F mean ten to
+    fifteen. Count from one and compare the <strong>fourth byte</strong>
+    in each row. In these Demo layouts each step means one amp.
+  </p>
+  <ul>
+    <li><code>7D</code> is 7 × 16 + 13 = 125 A available.</li>
+    <li><code>78</code> is 7 × 16 + 8 = 120 A requested.</li>
+    <li><code>77</code> is 7 × 16 + 7 = 119 A reported.</li>
+  </ul>
+  <p>
+    The simulator deliberately reports one amp less than requested during
+    this part of the charge. A single pair of readings from a real system
+    wouldn’t tell us why they differ. For example, the two messages could
+    describe slightly different moments.
   </p>
 
+  <h2>How much energy arrives each second?</h2>
+  <p>
+    We need <strong>voltage</strong> too. Volts (V) tell us how much energy
+    is transferred per unit of charge. Multiply by the charge passing each
+    second and we get energy per second, or <strong>power</strong> in watts.
+    Use the reported DC voltage and current together.
+  </p>
+  <p>
+    In frame 109, the voltage bytes are <code>98 01</code>, smaller units
+    first. Hex 98 is 9 × 16 + 8 = 152. A byte can hold 256 different values,
+    so the second byte adds one group of 256. That gives 408 V.
+  </p>
   <div class="card">
-    <div class="lane">Vehicle → Charger 0x102 (sent ~10×/s during charging)</div>
-    <div class="frame">
-      <div class="cell proto">02<small>proto#</small></div>
-      <div class="cell data">3D 01<small>target V (LE)</small></div>
-      <div class="cell data">78<small>req A</small></div>
-      <div class="cell flag">00<small>faults</small></div>
-      <div class="cell flag">01<small>status</small></div>
-      <div class="cell data">32<small>SoC %</small></div>
-      <div class="cell">00<small>-</small></div>
-    </div>
-    <div class="lane">Charger → Vehicle 0x109 (sent ~10×/s during charging)</div>
-    <div class="frame">
-      <div class="cell proto">02<small>proto#</small></div>
-      <div class="cell data">3B 01<small>present V (LE)</small></div>
-      <div class="cell data">77<small>present A</small></div>
-      <div class="cell">00<small>-</small></div>
-      <div class="cell flag">05<small>status</small></div>
-      <div class="cell data">00<small>rem 10s</small></div>
-      <div class="cell data">14<small>rem min</small></div>
-    </div>
+    <p>408 V × 119 A = 48,552 watts, or about <strong>48.6 kilowatts (kW)</strong>
+    at the station’s output.</p>
+    <p>Some energy goes into heat or running equipment such as battery
+    cooling. The battery can store less than the station supplies.</p>
   </div>
-
-  <h3>Message Set</h3>
-  <table>
-    <thead><tr><th>ID</th><th>Dir</th><th>Message</th><th>Key fields</th></tr></thead>
-    <tbody>
-      <tr><td class="mono">0x100</td><td>V→C</td><td>Capability</td><td>max battery voltage, charged-rate reference</td></tr>
-      <tr><td class="mono">0x101</td><td>V→C</td><td>Charging time</td><td>max / estimated time, battery capacity</td></tr>
-      <tr><td class="mono">0x102</td><td>V→C</td><td>Session (dynamic)</td><td>proto#, target V, requested A, faults, status, SoC</td></tr>
-      <tr><td class="mono">0x108</td><td>C→V</td><td>Available output</td><td>available V / A, threshold V</td></tr>
-      <tr><td class="mono">0x109</td><td>C→V</td><td>Status (dynamic)</td><td>proto#, present V / A, status, remaining time</td></tr>
-      <tr><td class="mono">0x118, 0x200–0x209</td><td>both</td><td>Discharge / V2X (v2.0)</td><td>bidirectional, name + raw only here</td></tr>
-    </tbody>
-  </table>
-
-  <h3>The Exchange</h3>
-  <div class="states">
-    <span class="pill"><span class="k">1</span> Capability (0x100/0x101 ↔ 0x108)</span>
-    <span class="arrow">→</span>
-    <span class="pill"><span class="k">2</span> Charging loop (0x102/0x109 @ 100 ms)</span>
-    <span class="arrow">→</span>
-    <span class="pill"><span class="k">3</span> Stop (normal-stop / stop-control bit)</span>
-  </div>
-
-  <h3>Fault &amp; Status Bitfields</h3>
-  <p>The dynamic messages each carry a status byte the tab renders as labeled chips:</p>
-  <ul>
-    <li><strong>0x102 byte 4, vehicle faults:</strong> battery over/under-voltage, current
-      deviation, over-temperature, voltage deviation.</li>
-    <li><strong>0x102 byte 5, vehicle status:</strong> charging-enabled, shift position,
-      vehicle fault, contactor open, normal-stop request.</li>
-    <li><strong>0x109 byte 5, charger status:</strong> charging, charger malfunction,
-      connector locked, battery incompatible, charging-system malfunction, stop control.</li>
-  </ul>
-  <p class="note"><strong>Revision drift:</strong> CHAdeMO 0.9 / 1.0 / 2.0 shuffle a few
-    bytes. The <strong>CHAdeMO tab</strong> decodes the stable fields, always surfaces the
-    protocol-number byte so you know which revision you're watching, and shows the rest raw.
-    Tap the charge connector's dedicated bus (500k), not the vehicle's main bus, or start
-    <strong>Demo</strong> mode and open the CHAdeMO tab to replay a looping handshake + charging
-    ramp with no hardware.</p>
+  <details class="card">
+    <summary>If that power stayed steady for ten minutes, how much energy would the station supply?</summary>
+    <p>Ten minutes is one sixth of an hour. Multiply 48.552 kW by one sixth
+    of an hour to get about <strong>8.1 kilowatt-hours (kWh)</strong>.
+    Power tells us the rate. Energy tells us how much arrived over time.</p>
+  </details>
+  <details class="card">
+    <summary>How can one status byte report two things at once?</summary>
+    <p>In frame 109, the sixth byte is <code>05</code>. Written as eight
+    switches (bits), it’s <code>00000101</code>. The first and third
+    switches from the right are on. The Demo labels these “Charging”
+    and “Connector locked”. The car’s frame 102 uses a different set
+    of labels, so check the ID before reading the switches.</p>
+  </details>
+  <p class="note">
+    With hardware disconnected, open the CHAdeMO tab first, then start Demo. Watch the
+    requested current fall near the end. Demo compresses the session
+    into seconds. Its changing battery percentage is an animation of
+    the conversation, so use the paper calculation above for energy.
+  </p>
 
 </div>
 </main>

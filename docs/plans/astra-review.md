@@ -292,3 +292,42 @@ and static checks passed. No hardware or live traffic.
 
 Nine of eleven marked pages revised. EV charging and XCP remain.
 All human review notices still apply.
+
+### EV charging and XCP at `58ba57f` — final teaching pass
+
+- **[EV charging](../../explainers/ev-charging-explainer.html)** mixed
+  signalling methods and charging systems. Its drawing labelled 50% gave
+  the high pulse more than twice the width of the low pulse. Equal halves
+  now illustrate the pilot limit. The lesson separates a basic AC pilot,
+  wired CCS digital communication and the dedicated CHAdeMO CAN exchange.
+  It uses reported voltage and current to calculate DC output power and
+  distinguishes that from energy stored in the battery. Demo time is compressed.
+- **[XCP](../../explainers/xcp-explainer.html)** incorrectly promised an
+  extra write confirmation and described Read as a single SHORT_UPLOAD.
+  The current Write handler calls the download path without a second
+  prompt. Read uses UPLOAD at the current memory transfer address.
+  The lesson stays read-only and separates the tab’s direction labels
+  from XCP packet types. A brief speed change explains why sampling time
+  matters. The simulator supplies the example layout and units.
+
+Checked [TI’s J1772 pilot explanation](https://www.ti.com/lit/ug/tidubv2/tidubv2.pdf#page=13),
+[CharIN’s wired charging example](https://www.charin.global/news/vertexcom-and-chargebyte-announce-availability-of-ev-charging-modules-accelerate-e-mobility-infrastructure-development/),
+[Plug & Charge authorisation](https://www.charin.global/media/pages/technology/knowledge-base/a92b63b7cc-1721839255/charin_interoperability_guide-pki_use_cases_v2.pdf#page=64),
+[CHAdeMO message flow](https://www.chademo.com/wp2016/wp-content/uploads/2020/12/OCA%20-%20CHAdeMO%20JWG%20Webinar.pdf#page=28)
+and [ASAM’s XCP overview](https://www.asam.net/standards/detail/mcd-1-xcp/wiki).
+Compared the controls and decoders in `index.html`, `js/chademo.js` and
+`js/xcp.js` without changing them.
+
+Local Chromium in Demo reproduced the 108 capability frame and the 102
+and 109 frames at 50% charge. Available, requested and reported currents
+were 125, 120 and 119 A. The reported 408 V gives 48,552 W at 119 A.
+XCP Connect and ASCII Get ID reproduced the replies and 7 + 7 + 4 name
+bytes. The first DAQ sample gave 1,475 rpm, or 49,925 with reversed byte
+order. Checked FE 20 against the error decoder. No device, live link or
+write operation was needed. Both pages passed the 360 and 1280 px checks
+in both themes, including links, horizontal fit and answer reveals.
+
+**Coverage complete.** Compared with `65105a3`, all eleven marked pages
+have a teaching pass. Their review banners and scripts remain unchanged.
+Only those pages and this journal changed. Static checks passed. Human
+review remains pending on every page.
