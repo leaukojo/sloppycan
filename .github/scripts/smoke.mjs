@@ -545,6 +545,58 @@ for (const issue of await page.evaluate(() => {
   return issues;
 })) fail(where, issue);
 
+where = 'CANopen configuration restore';
+await load('index.html');
+for (const issue of await page.evaluate(async () => {
+  const issues = [], sent = [], el = id => document.getElementById(id);
+  window.canopenScheduleSave = () => {};
+  window.coReady = window.confirm = () => true;
+  window.fuzzTxFrame = async id => { sent.push(id); return true; };
+  function edit(id, text) {
+    el(id).value = text;
+    el(id).dispatchEvent(new Event('input'));
+    el(id).dispatchEvent(new Event('change'));
+  }
+  for (const bad of [-1, 1.5, NaN, Infinity, '12', null]) {
+    canopenApply({ node: bad, sdoTimeout: bad, sdoReqId: bad, sdoRspId: bad });
+    const cfg = canopenCollect();
+    if (cfg.node !== 1 || cfg.sdoTimeout !== 1000 || cfg.sdoReqId !== null || cfg.sdoRspId !== null ||
+        el('coSdoReq').value || el('coSdoRsp').value) issues.push('invalid settings retained: ' + bad);
+  }
+  canopenApply({ node: 127, sdoTimeout: 2147483648, sdoReqId: 0x123, sdoRspId: 0x456 });
+  if (canopenCollect().sdoTimeout !== 1000 || el('coSdoNode').value !== '127')
+    issues.push('restored node or timeout boundary');
+  edit('coSdoTimeout', '2147483647');
+  if (canopenCollect().sdoTimeout !== 2147483647 || canopenCollect().sdoReqId !== 0x123 ||
+      canopenCollect().sdoRspId !== 0x456) issues.push('timeout edit changed restored IDs');
+  canopenApply({ node: 0, sdoTimeout: 250, sdoReqId: 0, sdoRspId: 0x800 });
+  if (el('coSdoReq').value !== '000' || el('coSdoRsp').value !== '7FF' ||
+      el('coNmtNode').value !== '0') issues.push('zero or clamped ID display');
+  for (const text of ['12oops', '0', '1.5', '2147483648']) {
+    edit('coSdoTimeout', text);
+    if (!el('coSdoTimeout').classList.contains('invalid') || canopenCollect().sdoTimeout !== 250)
+      issues.push('invalid timeout saved: ' + text);
+  }
+  canopenApply(canopenCollect());
+  if (el('coSdoTimeout').classList.contains('invalid') || el('coSdoTimeout').value !== '250')
+    issues.push('stale timeout feedback');
+  edit('coSdoReq', '8FF');
+  edit('coSdoRsp', '1g2');
+  if (canopenCollect().sdoReqId !== 2047 || canopenCollect().sdoRspId !== 0x12)
+    issues.push('manual COB-ID clamp');
+  for (const [req, rsp, expectedReq, expectedRsp] of [
+    [2048, 1.5, 2047, 0x581], [0, 2048, 0, 2047], [null, 0, 0x601, 0],
+  ]) {
+    canopenApply({ sdoReqId: req, sdoRspId: rsp });
+    await coSdoRead(1, 0x1000, 0);
+    if (sent.shift() !== expectedReq) issues.push('request ID for ' + req);
+    canopenIngestFrame({ id: expectedRsp, data: [0x43, 0, 0x10, 0, 42, 0, 0, 0] });
+    if (!el('co-readout').textContent.includes('42')) issues.push('response ID for ' + rsp);
+    canopenClear();
+  }
+  return issues;
+})) fail(where, issue);
+
 // Real tab controls, Demo only. Hold sends across Clear and inject competing replies.
 where = 'XCP and CANopen transactions';
 await load('index.html');

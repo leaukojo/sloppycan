@@ -137,6 +137,7 @@ const CO_SDO_ABORT = {
 };
 
 // ── State ─────────────────────────────────────────────────────────────────────
+const CO_MAX_TIMEOUT = 0x7FFFFFFF; // setTimeout uses a signed 32-bit delay
 const coCfg = { node: 1, sdoTimeout: 1000, sdoReqId: null, sdoRspId: null };
 const coNodes = new Map();   // nodeId -> { state, lastSeen, types:Set }
 let coPending = null;        // single in-flight SDO transaction { node, kind, rspId, ... timer }
@@ -153,7 +154,9 @@ let coDemoTick = 0;
 function coH(v, w = 2) { return '0x' + (v >>> 0).toString(16).toUpperCase().padStart(w, '0'); }
 const coRelTs    = window.canRelTs;        // shared formatters (defined in sloppycan.js)
 const coHexBytes = window.canHexBytes;
-function coParseId(str) { const v = parseInt((str || '').replace(/^0x/i, ''), 16); return Number.isFinite(v) ? v : null; }
+// Workspace overrides are numeric. Keep explicit zero distinct from auto.
+function coCobId(v) { return Number.isSafeInteger(v) && v >= 0 ? Math.min(v, 0x7FF) : null; }
+function coCobText(id) { return id === null ? '' : id.toString(16).toUpperCase().padStart(3, '0'); }
 function coU32(d, i) { return (d[i]||0) + (d[i+1]||0) * 0x100 + (d[i+2]||0) * 0x10000 + (d[i+3]||0) * 0x1000000; } // LE u32 (no <<24 sign trap; missing bytes on a short frame → 0, not NaN)
 
 // Use the same checked values on input and on click. The shared auto-parser
@@ -169,7 +172,7 @@ function coUint(el, min, max, bareHex = false) {
   return ok ? v : null;
 }
 function coValNode(el)    { return coUint(el, 0, 127); }
-function coValTimeout(el) { const v = parseInt(el.value, 10); coFlag(el, Number.isFinite(v) && v > 0); }
+function coValTimeout(el) { return coUint(el, 1, CO_MAX_TIMEOUT); }
 function coValSdoNode(el) { return coUint(el, 1, 127); }
 function coValIndex(el)   { return coUint(el, 0, 0xFFFF, true); }
 function coValSub(el)     { return coUint(el, 0, 0xFF, true); }
@@ -533,22 +536,22 @@ function coStopDemo() { if (coDemoTimer) { clearInterval(coDemoTimer); coDemoTim
 // ── Config strip ──────────────────────────────────────────────────────────────
 // Clamp a CANopen COB-ID field (11-bit, 3 hex) in place. Empty is left as-is ("auto").
 function coClampCob(el) {
-  if (!el) return;
+  if (!el) return null;
   let s = String(el.value || '').replace(/^0x/i, '').replace(/[^0-9A-Fa-f]/g, '').toUpperCase().slice(0, 3);
-  if (s !== '' && parseInt(s, 16) > 0x7FF) s = '7FF';
+  const raw = parseInt(s, 16), id = coCobId(raw);
+  if (id !== null && raw !== id) s = coCobText(id);
   if (el.value !== s) el.value = s;
   el.maxLength = 3;
+  return id;
 }
 
 function canopenCfgChange() {
   const node = coValNode(document.getElementById('coNode'));
   if (node !== null) coCfg.node = node;
-  const to = parseInt(document.getElementById('coSdoTimeout').value);
-  coCfg.sdoTimeout = Number.isFinite(to) && to > 0 ? to : 1000;
-  coClampCob(document.getElementById('coSdoReq'));
-  coClampCob(document.getElementById('coSdoRsp'));
-  coCfg.sdoReqId = coParseId(document.getElementById('coSdoReq').value);
-  coCfg.sdoRspId = coParseId(document.getElementById('coSdoRsp').value);
+  const timeout = coValTimeout(document.getElementById('coSdoTimeout'));
+  if (timeout !== null) coCfg.sdoTimeout = timeout;
+  coCfg.sdoReqId = coClampCob(document.getElementById('coSdoReq'));
+  coCfg.sdoRspId = coClampCob(document.getElementById('coSdoRsp'));
   if (window.canopenScheduleSave) window.canopenScheduleSave();
   coTab.markDirty();
 }
@@ -589,11 +592,12 @@ function coRenderNodes() {
 function canopenOnShow() {
   document.getElementById('coNode').value = coCfg.node;
   document.getElementById('coSdoTimeout').value = coCfg.sdoTimeout;
-  document.getElementById('coSdoReq').value = coCfg.sdoReqId != null ? coH(coCfg.sdoReqId, 3) : '';
-  document.getElementById('coSdoRsp').value = coCfg.sdoRspId != null ? coH(coCfg.sdoRspId, 3) : '';
+  document.getElementById('coSdoReq').value = coCobText(coCfg.sdoReqId);
+  document.getElementById('coSdoRsp').value = coCobText(coCfg.sdoRspId);
   if (document.getElementById('coSdoNode')) document.getElementById('coSdoNode').value = coCfg.node;
   if (document.getElementById('coNmtNode')) document.getElementById('coNmtNode').value = coCfg.node;
   coValNode(document.getElementById('coNode'));
+  coValTimeout(document.getElementById('coSdoTimeout'));
   coValSdoNode(document.getElementById('coSdoNode'));
   coValNmt(document.getElementById('coNmtNode'));
   coTab.markDirty(); coTab.render();
@@ -681,10 +685,10 @@ const coTab = window.makeStackedLogTab({
 function canopenCollect() { return { node: coCfg.node, sdoTimeout: coCfg.sdoTimeout, sdoReqId: coCfg.sdoReqId, sdoRspId: coCfg.sdoRspId }; }
 function canopenApply(p) {
   p = p || {};
-  coCfg.node = typeof p.node === 'number' ? p.node : 1;
-  coCfg.sdoTimeout = typeof p.sdoTimeout === 'number' ? p.sdoTimeout : 1000;
-  coCfg.sdoReqId = typeof p.sdoReqId === 'number' ? p.sdoReqId : null;
-  coCfg.sdoRspId = typeof p.sdoRspId === 'number' ? p.sdoRspId : null;
+  coCfg.node = Number.isInteger(p.node) && p.node >= 0 && p.node <= 127 ? p.node : 1;
+  coCfg.sdoTimeout = Number.isInteger(p.sdoTimeout) && p.sdoTimeout > 0 && p.sdoTimeout <= CO_MAX_TIMEOUT ? p.sdoTimeout : 1000;
+  coCfg.sdoReqId = coCobId(p.sdoReqId);
+  coCfg.sdoRspId = coCobId(p.sdoRspId);
   if (document.getElementById('coNode')) canopenOnShow();
   coTab.markDirty();
 }

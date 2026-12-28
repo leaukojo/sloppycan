@@ -858,3 +858,35 @@ response field displayed `0x001`. No send was attempted. Compare restore
 and edit paths with mocks, preserving blank/auto and the documented
 manual clamp (`8FF` becomes `7FF`, `1g2` becomes `12`). This pass left
 override handling unchanged.
+
+## CANopen workspace restore after `a7d3e72`
+
+- A recording send received request ID 2048 while the transaction
+  expected response ID 1.5. The field displayed `0x001`. Editing another
+  setting changed both IDs. Restored nonnegative safe integers now use
+  the same 11-bit ceiling as manual input. Negative, fractional, unsafe
+  or nonnumeric overrides use blank/auto. Explicit zero is preserved.
+  Restored IDs fit the three-character hex fields. Manual filtering and
+  clamping are unchanged.
+- Restore also retained node −1 and timeout −10, and typing `12oops`
+  saved a 12 ms timeout. Invalid stored nodes and timeouts now use the
+  workspace defaults (1 and 1000 ms). Timeout edits require a complete
+  positive integer within the signed 32-bit timer range. Invalid edits
+  keep the last valid setting.
+- Added browser checks for restore, edits, mock requests and synthetic
+  replies, including response IDs outside the default range. A separate
+  browser sweep paired each of the 2,048 legal request IDs with the
+  complementary response ID and checked display, collection and effective
+  IDs after an unrelated timeout edit. Syntax, static checks and all six
+  relay tests passed.
+  The full Chromium suite passed on the loopback runner with unchanged
+  goldens and the same favicon exception as above.
+
+**Review assessment.** Pause the broad sloppyCAN code review and switch
+to the independent documentation factual audit. All five planned module
+groups and eleven marked explainers have had a first pass. Follow-ups
+covered transaction lifecycles, saved settings, malformed records and
+request validation. With the reproduced restore discrepancy closed,
+another general synthetic sweep has diminishing returns. Reopen on a
+concrete reproduction or relevant change. Human review of the teaching
+pages and physical interoperability remain unverified.
