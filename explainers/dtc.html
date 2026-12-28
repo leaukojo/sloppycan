@@ -464,7 +464,7 @@ function decodeUds(a, b, c, status) {
 // 3) J1939 SPN+FMI - 4-byte DM record, via the app's own j1939DecodeDTC.
 function decodeJ1939(b0, b1, b2, b3) {
   const d = j1939DecodeDTC(b0, b1, b2, b3);
-  return { kind: 'j1939', bytes: [b0, b1, b2, b3], ...d, spnName: J1939_SPN_NAMES[d.spn] || null };
+  return { kind: 'j1939', bytes: [b0, b1, b2, b3], ...d, spnName: d.cm ? null : J1939_SPN_NAMES[d.spn] || null };
 }
 
 // ── Input parsing & format sniffing ───────────────────────────────────────────
@@ -598,13 +598,13 @@ function cardUds(r) {
 function cardJ1939(r) {
   return `<div class="card">
     <div class="card-tag">J1939 · DM1/DM2 record (4-byte SPN+FMI)</div>
-    <div class="bigcode j1939">SPN ${r.spn} · FMI ${r.fmi}</div>
+    <div class="bigcode j1939">${r.cm ? r.spnText : `SPN ${r.spnText}`} · FMI ${r.fmi}</div>
     <div class="desc">${esc(r.fmiDesc)}${r.spnName ? ` - <span style="color:var(--text2)">${esc(r.spnName)}</span>` : ''}</div>
     <div class="fields">
       ${fieldRow('Record bytes', r.bytes.map(b=>hx(b)).join(' '))}
-      ${fieldRow('SPN (Suspect Parameter)', `${r.spn}${r.spnName ? '' : '  (not in this page’s name list)'}`, !r.spnName)}
+      ${fieldRow('SPN (Suspect Parameter)', r.cm ? 'Legacy encoding requires the sender’s conversion method' : `${r.spn}${r.spnName ? '' : '  (not in this page’s name list)'}`, !r.spnName)}
       ${fieldRow('FMI (Failure Mode)', `${r.fmi} - ${esc(r.fmiDesc)}`)}
-      ${fieldRow('Occurrence count', String(r.oc))}
+      ${fieldRow('Occurrence count', r.ocText)}
       ${fieldRow('Conversion method (CM)', String(r.cm))}
     </div>
   </div>`;

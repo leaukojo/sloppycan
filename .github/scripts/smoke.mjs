@@ -1292,6 +1292,76 @@ for (const issue of await page.evaluate(() => {
   return issues;
 })) fail(where, issue);
 
+where = 'J1939 fault report validity';
+for (const issue of await page.evaluate(() => {
+  const issues = [];
+  const first = [0x12,0x34,0xA5,0x83], second = [9,8,7,6], zero = [0,0,0,0];
+  const good = [0,255,...first,255,255], empty = [0,255,...zero,255,255];
+  const multi = [0,255,...first,...second];
+  const area = document.getElementById('j1939-dm');
+  const block = (type, i = 0) => area.children[i].querySelector('[data-dm="' + type + '"]');
+  const show = (data, pgn = 0xFECA, sa = 1) => {
+    j1939DispatchPGN(pgn, sa, 255, data, Date.now(), false);
+    j1939RenderDM();
+  };
+  const bam = data => {
+    const addr = {sa:1, da:255};
+    j1939TpIngestCM(addr, [0x20,data.length,0,2,255,0xCA,0xFE,0], Date.now());
+    j1939TpIngestDT(addr, [1,...data.slice(0,7)], Date.now());
+    j1939TpIngestDT(addr, [2,...data.slice(7)], Date.now());
+    j1939RenderDM();
+  };
+  j1939Clear();
+  show([]);
+  if (!block('dm1').textContent.includes('unknown') || /No active|0 faults/.test(block('dm1').textContent))
+    issues.push('first empty packet looked clear');
+  show(empty, 0xFECB);
+  show(good, 0xFECA, 2);
+  show(good);
+  j1939IngestFrame({id:0x18FECA01, isExt:true, isRtr:true, dlc:8, data:[]});
+  j1939RenderDM();
+  if (area.textContent.includes('Malformed')) issues.push('RTR mistaken for a DM report');
+  const ts = j1939DmMap.get(1).dm1.ts;
+  for (const bad of [
+    ...[0,1,2,3,4,5,7].map(n => good.slice(0,n)),
+    [...good.slice(0,6),0,0], Array(8).fill(255), [0,255,...first,...zero],
+    ...[1,2,3].map(n => [...multi,...second.slice(0,n)]),
+  ]) {
+    show(bad);
+    const dm = block('dm1');
+    const state = j1939DmMap.get(1).dm1;
+    if (!dm.textContent.includes('Malformed') || !dm.textContent.includes('Last complete') ||
+        dm.querySelectorAll('a').length !== 1 || state.ts !== ts || state.data.join() !== good.join() ||
+        j1939Log.at(-1).data.join() !== bad.join() || j1939PgnMap.get('65226:1').data.join() !== bad.join())
+      issues.push('failed to retain complete report or log bad packet ' + bad);
+  }
+  if (!block('dm2').textContent.includes('No previously active faults') ||
+      block('dm1',1).textContent.includes('Malformed')) issues.push('DM type or source contamination');
+  bam(multi);
+  if (block('dm1').querySelectorAll('a').length !== 2 || area.textContent.includes('Malformed'))
+    issues.push('complete BAM did not recover');
+  bam(multi.slice(0,9));
+  if (block('dm1').querySelectorAll('a').length !== 2 || !block('dm1').textContent.includes('Malformed'))
+    issues.push('truncated BAM replaced fault list');
+  show(empty);
+  if (!block('dm1').textContent.includes('No active faults') || block('dm1').querySelector('a') ||
+      area.textContent.includes('Malformed')) issues.push('explicit clear did not recover');
+  show([0,255], 0xFECB);
+  if (!block('dm2').textContent.includes('unknown') || block('dm2').textContent.includes('No previously'))
+    issues.push('stale DM2 clearance');
+  show([0,255,0x12,0x34,0xA5,0x7F], 0xFECB);
+  if (!block('dm2').textContent.includes('Unavailable') || !block('dm2').textContent.includes('341010'))
+    issues.push('DM count or current SPN');
+  show(good.slice(0,6), 0xFECB);
+  if (!block('dm2').textContent.includes('Legacy SPN') || block('dm2').textContent.includes('341010'))
+    issues.push('legacy SPN shown as version 4');
+  if (!block('dm2').querySelector('a') || area.textContent.includes('Malformed')) issues.push('six-byte report rejected');
+  j1939Clear();
+  j1939RenderDM();
+  if (!area.textContent.includes('No DM1/DM2 yet')) issues.push('stale DM state after clear');
+  return issues;
+})) fail(where, issue);
+
 where = 'J1939 fault links';
 const dmLinks = await page.evaluate(() => {
   for (const [pgn, last] of [[0xFECA,0x83], [0xFECB,0x03]])
@@ -1303,6 +1373,7 @@ if (dmLinks.length !== 2) fail(where, 'expected DM1 and DM2 links');
 for (const [i, query] of dmLinks.entries()) {
   await page.goto(url('explainers/dtc.html') + query);
   const result = await page.$eval('#results', el => el.textContent);
+  if (!result.includes(i ? 'SPN 341010' : 'Legacy SPN')) fail(where, 'conversion method ' + query);
   if (!result.includes(i ? '12 34 A5 03' : '12 34 A5 83')) fail(where, 'record changed ' + query);
 }
 
@@ -1323,6 +1394,7 @@ for (const issue of await page.evaluate(() => {
     if (card(value, 'uds').includes('P013304') || !decodeToken(value, 'uds')[0].error)
       issues.push('accepted ambiguous UDS length ' + value);
   }
+  if (!card('12 34 A5 7F', 'j1939').includes('Unavailable')) issues.push('unavailable occurrence count');
   const two = card('01 33 04 2F,04 20 00 08', 'uds');
   if (!two.includes('P013304') || !two.includes('P042000')) issues.push('lost separate DTCs');
   return issues;

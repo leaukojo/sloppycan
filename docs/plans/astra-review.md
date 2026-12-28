@@ -732,3 +732,36 @@ Distinguish missing data from an explicit empty record and normal frame
 padding. Check truncated multi-record messages, DM2 wording and consumers
 of cached state before deciding how to display the last complete report.
 This pass changed only the fault links and raw record rendering in J1939.
+
+## J1939 fault report validity after `396485e`
+
+- Reproduced the five-byte DM1 overwrite. A malformed DM1 or DM2 now
+  leaves the last complete list, timestamp and raw payload intact for
+  that source and message type. The Faults tab marks current status
+  unknown and separates the rejected bytes from historical data. The PGN
+  monitor and log keep the latest packet. A complete report removes the
+  warning. Remote requests carry no PGN payload and skip J1939 decoding.
+- Accept two lamp bytes followed by complete four-byte records, including
+  a six-byte report or a single record padded with `FF FF`. Only a lone
+  zero record clears the list. Treat all-FF records, embedded zero records,
+  partial tails and unexpected padding as unusable. This conservative
+  choice keeps odd payloads available for inspection. DM2 now describes
+  previously active faults. See the [empty DM1 example](https://elmelectronics.com/wp-content/uploads/2020/05/ELM327DSL.pdf#page=58).
+- The table and standalone decoder now mark count 127 unavailable and
+  identify CM=1 as legacy without guessing a version 4 SPN or name.
+  The original bytes remain in links. See [conversion method and count](https://www.csselectronics.com/pages/j1939-73-dm1-diagnostic-message-dtc).
+- Synthetic Chromium coverage includes malformed first reports, recovery,
+  isolation across sources and types, two-packet BAM reassembly, explicit
+  clears, RTR, fault links and resetting the view. A decoder sweep checked
+  all 65,536 padding pairs on both an empty and a populated report, plus
+  1,786 payload lengths from 0 through 1,785. JavaScript syntax, static
+  checks and six relay tests passed. The full Chromium suite passed
+  on the loopback runner with unchanged goldens and the same favicon
+  exception as above.
+
+**Next review — source address reuse.** In local Chromium, a synthetic
+address claim at SA 1, a DM1, then a different NAME claiming SA 1 updated
+the address table while the fault still appeared under SA 1. Review
+how to distinguish an address conflict from a confirmed change of owner
+before associating old faults with a different ECU. Do not clear fault
+history on a repeated claim. This pass leaves address handling unchanged.

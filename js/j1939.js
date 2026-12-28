@@ -200,7 +200,7 @@ function n2kFastPacketIngest(pgn, sa, da, data, ts) {
 // ── State ─────────────────────────────────────────────────────────────────────
 let j1939PgnMap  = new Map(); // `${pgn}:${sa}` → {pgn, sa, data, ts, count, spnResults}
 let j1939AddrMap = new Map(); // sa → {sa, fnName, industryName, mfrCode, ecuInst, ts}
-let j1939DmMap   = new Map(); // sa → {dm1:[...dtcs], dm2:[...dtcs], dm1ts, dm2ts}
+let j1939DmMap   = new Map(); // sa → {dm1, dm2}, each with its last complete report and any later error
 let j1939Log     = [];        // last J1939_LOG_MAX decoded frames
 let j1939LogSeq  = 0;         // per-entry key for the Frame Log's keyed rows
 let j1939TpSessions = new Map(); // session key → TP session state
@@ -382,10 +382,17 @@ function j1939DispatchPGN(pgn, sa, da, data, ts, fromTP) {
 
   // Handle DM1/DM2
   if (pgn === 0xFECA || pgn === 0xFECB) {
-    const dtcs = j1939DecodeDTCs(data);
+    const type = pgn === 0xFECA ? 'dm1' : 'dm2';
     const entry = j1939DmMap.get(sa) || {};
-    if (pgn === 0xFECA) { entry.dm1 = dtcs; entry.dm1ts = ts; entry.dm1Data = Array.from(data); }
-    else                { entry.dm2 = dtcs; entry.dm2ts = ts; entry.dm2Data = Array.from(data); }
+    const dtcs = j1939DecodeDTCs(data);
+    if (dtcs === null) {
+      // The monitor and log still receive this packet. Keep the fault
+      // table's last good data and timestamp separate from the warning.
+      const report = entry[type] ??= {};
+      report.invalid = { ts, data: Array.from(data) };
+    } else {
+      entry[type] = { dtcs, ts, data: Array.from(data) };
+    }
     j1939DmMap.set(sa, entry);
   }
 
@@ -412,7 +419,7 @@ function j1939DispatchPGN(pgn, sa, da, data, ts, fromTP) {
 
 // ── Main Frame Ingest Hook ────────────────────────────────────────────────────
 function j1939IngestFrame(frame) {
-  if (!frame.isExt) return; // J1939 always uses 29-bit extended IDs
+  if (!frame.isExt || frame.isRtr) return; // Only extended data frames carry PGN payloads.
   const parsed = j1939ParseId(frame.id);
   const { pgn, sa, da } = parsed;
   const data = frame.data;
@@ -1023,18 +1030,26 @@ function j1939RenderDM() {
     }
     if (el.children[i] !== sec.root) el.insertBefore(sec.root, el.children[i] || null);
     window.setHtmlIfChanged(sec.title, `SA 0x${j1939H(sa)} - ${j1939SaLabel(sa)}`);
-    for (const [type, dtcs, ts, rawMsgData] of [
-      ['dm1', entry.dm1, entry.dm1ts, entry.dm1Data],
-      ['dm2', entry.dm2, entry.dm2ts, entry.dm2Data]
-    ]) {
+    for (const type of ['dm1', 'dm2']) {
       const blk = sec.blocks[type];
-      const disp = dtcs ? '' : 'none';
+      const report = entry[type];
+      const disp = report ? '' : 'none';
       if (blk.b.style.display !== disp) blk.b.style.display = disp;
-      if (!dtcs) continue;
-      window.setHtmlIfChanged(blk.head, `<span class="j1939-fault-badge ${type}">${type.toUpperCase()}</span>
-      <span style="font-size:var(--fs-s);color:var(--text2);margin-left:6px;font-family:var(--sans)">${ts ? j1939RelTs(ts) : ''} - ${dtcs.length} fault${dtcs.length!==1?'s':''}</span>
-      <span class="j-raw" style="margin-left:10px" title="Raw message payload">Raw: ${rawMsgData ? j1939BytesHtml(rawMsgData) : '-'}</span>` +
-        (dtcs.length ? '' : `<span style="font-size:var(--fs-s);color:var(--green);margin-left:10px;font-family:var(--sans)">No active faults</span>`));
+      if (!report) continue;
+      const { dtcs = [], ts, data, invalid } = report;
+      let head = `<span class="j1939-fault-badge ${type}">${type.toUpperCase()}</span>`;
+      if (invalid) {
+        head += ` <span style="color:var(--amber)">Malformed report ${j1939RelTs(invalid.ts)} · Fault status unknown</span>
+          <span class="j-raw">Received: ${j1939BytesHtml(invalid.data) || '(empty)'}</span>`;
+      }
+      if (data) {
+        let count = `${dtcs.length} fault${dtcs.length === 1 ? '' : 's'}`;
+        if (!dtcs.length && !invalid) count = type === 'dm1' ? 'No active faults' : 'No previously active faults';
+        head += `${invalid ? '<br>Last complete report' : ''}
+          <span style="font-size:var(--fs-s);color:var(--text2);margin-left:6px;font-family:var(--sans)">${j1939RelTs(ts)} - ${count}</span>
+          <span class="j-raw" style="margin-left:10px" title="Raw message payload">Raw: ${j1939BytesHtml(data)}</span>`;
+      }
+      window.setHtmlIfChanged(blk.head, head);
       const mt = dtcs.length ? '4px' : '';
       if (blk.tbl.style.marginTop !== mt) blk.tbl.style.marginTop = mt;
       window.renderKeyedTable(blk.tbl, {
@@ -1045,10 +1060,10 @@ function j1939RenderDM() {
         const rec = d.raw;
         const href = `explainers/dtc.html?bytes=${rec.map(x => x.toString(16).toUpperCase().padStart(2,'0')).join('+')}&fmt=j1939`;
         return { cells: [
-          { cls: 'j-pgn', html: `<a href="${href}" target="_blank" style="color:inherit;text-decoration:none" title="Decode in DTC decoder">${d.spn} ↗</a>` },
+          { cls: 'j-pgn', html: `<a href="${href}" target="_blank" style="color:inherit;text-decoration:none" title="Decode in DTC decoder">${d.spnText} ↗</a>` },
           { cls: 'j-ts', html: d.fmi },
           { cls: 'j-name', html: d.fmiDesc },
-          { cls: 'j-ts', html: d.oc },
+          { cls: 'j-ts', html: d.ocText },
           { cls: 'j-raw', title: 'Raw 4-byte DTC record (hex)', html: j1939BytesHtml(rec) },
         ] };
       });

@@ -495,22 +495,34 @@ function j1939DecodeSPN(def, data) {
 //   Byte 1:      SPN bits 15:8
 //   Byte 2[7:5]: SPN bits 18:16  |  Byte 2[4:0]: FMI
 //   Byte 3[7]:   CM (conversion method)  |  Byte 3[6:0]: occurrence count
-// One 4-byte record (DM1/DM2 bytes 3-6, 7-10, ...). cm = 1 is the current SPN conversion method,
-// the only one this layout is right for; cm = 0 records are shown with the same split.
+// One 4-byte record (DM1/DM2 bytes 3-6, 7-10, ...). CM=0 uses version 4.
+// With CM=1 the legacy layout is unspecified. Keep the raw bits for
+// keying but do not present the version 4 interpretation as a known SPN.
 function j1939DecodeDTC(b0, b1, b2, b3) {
   const spn = b0 | (b1 << 8) | ((b2 >> 5) << 16);
   const fmi = b2 & 0x1F;
+  const oc = b3 & 0x7F, cm = (b3 >> 7) & 1;
   return {
-    spn, fmi, oc: b3 & 0x7F, cm: (b3 >> 7) & 1,
+    spn, fmi, oc, cm,
+    spnText: cm ? 'Legacy SPN' : String(spn),
+    ocText: oc === 127 ? 'Unavailable' : String(oc),
     fmiDesc: J1939_FMI[fmi] || `FMI ${fmi}`,
     raw: [b0, b1, b2, b3],
   };
 }
+// null means unusable, [] means an explicit empty report. Never replace
+// a complete fault list with the prefix of a truncated one.
 function j1939DecodeDTCs(data) {
+  // Two lamp bytes, then complete four-byte records. A single record can
+  // occupy a full CAN frame with two FF padding bytes.
+  const padded = data.length === 8 && data[6] === 0xFF && data[7] === 0xFF;
+  const end = padded ? 6 : data.length;
+  if (end < 6 || (end - 2) % 4) return null;
   const dtcs = [];
-  for (let i = 2; i + 3 < data.length; i += 4) {
+  for (let i = 2; i < end; i += 4) {
     const d = j1939DecodeDTC(data[i], data[i+1], data[i+2], data[i+3]);
-    if (d.spn === 0 && d.fmi === 0) continue;
+    if (d.raw.every(b => b === 0)) return end === 6 ? [] : null;
+    if (d.raw.every(b => b === 0xFF)) return null;
     dtcs.push(d);
   }
   return dtcs;
