@@ -800,3 +800,33 @@ and `globalOops` selected broadcast. Check full-token and range validation
 before unsigned conversion for both address and PGN. Preserve documented
 defaults and test rejection with a mock only. This pass changed labels
 only in the request UI.
+
+## J1939 request validation after `d42d460`
+
+- Reproduced unintended destination selection with a recording callback.
+  The request bar now validates complete decimal or `0x`/`0X` tokens
+  against the existing destination and three-byte PGN ranges before
+  conversion to bytes. `0X20` selects 32. Partial numbers, trailing labels,
+  signs, overflow and words such as `globalOops` stop before transmission.
+  An invalid PGN no longer appears as PGN zero in the status readout.
+- Keep the blank PGN default of 65261 and the prefilled destination 255.
+  An erased or missing destination now blocks the request. The datalist
+  still selects broadcast with 255, and the exact global aliases remain
+  available. The shared auto-parser and transport are unchanged.
+- Chromium clicked Request with `j1939TxFrame` replaced by a recorder.
+  Checked exact arguments for both numeric formats across all 256
+  destinations, datalist groups, boundaries, aliases and defaults.
+  Invalid fields produced errors with zero calls. A separate parser sweep
+  rejected 3,840 malformed variants. JavaScript syntax, static checks and
+  six relay tests passed. The full Chromium suite passed on loopback
+  with unchanged goldens and the same favicon exception as above.
+
+**Review assessment.** Further passes over the J1939 request bar and
+fault display have diminishing returns without a new reproduction.
+The next concrete issue is CANopen form validation. In a disposable page
+with `coNmt` and `coSdoRead` replaced by recorders, target `0oops` passed
+live validation and selected node 0 (broadcast). Index `0x10001` and
+subindex `256` were both flagged invalid, yet the read handler passed
+index 1 and subindex 0 to the mock. Check agreement between field feedback
+and click handlers, including the shared index/subindex inputs, without
+changing other protocols' parsing conventions. No CANopen code changed.

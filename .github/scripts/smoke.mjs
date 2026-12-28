@@ -1292,6 +1292,59 @@ for (const issue of await page.evaluate(() => {
   return issues;
 })) fail(where, issue);
 
+where = 'J1939 request inputs';
+for (const issue of await page.evaluate(() => {
+  const issues = [], sent = [];
+  const pgn = document.getElementById('j1939ReqPgn');
+  const da = document.getElementById('j1939ReqDa');
+  const status = document.getElementById('j1939ReqStatus');
+  const button = document.querySelector('.j1939-req button');
+  const original = j1939TxFrame;
+  j1939TxFrame = (...args) => sent.push(args);
+  try {
+    const check = (group, dest, expected) => {
+      pgn.value = group;
+      da.value = dest;
+      status.textContent = '';
+      sent.length = 0;
+      button.click();
+      if (!expected) {
+        if (sent.length || !/invalid destination address|not a PGN/.test(status.textContent))
+          issues.push('accepted invalid request ' + JSON.stringify([group, dest]));
+        return;
+      }
+      const [id, addr] = expected;
+      const bytes = [id & 255, (id >> 8) & 255, (id >> 16) & 255];
+      if (JSON.stringify(sent) !== JSON.stringify([[59904,249,addr,6,bytes]]) ||
+          !status.textContent.includes('requested')) issues.push('wrong request ' + group + '/' + dest);
+    };
+    check('', '255', [65261,255]);
+    check(' 0Xffed ', ' 0X20 ', [65517,32]);
+    check('0', '0', [0,0]);
+    check('0xffffff', '0xFF', [16777215,255]);
+    for (const opt of pgn.list.options) check(opt.value, '0xF0', [Number(opt.value),240]);
+    for (const word of ['global','EVERY','every ECU','every ECU (global / 0xFF)'])
+      check('65253', word, [65253,255]);
+    for (let n = 0; n <= 255; n++) {
+      check('0xFECA', String(n), [65226,n]);
+      check('65226', '0X' + n.toString(16), [65226,n]);
+    }
+    for (const bad of ['-1','+1','1.5','1e2','0x','0x12z','12oops','12 34','FF','4294967297',
+                       '0x100000001','9'.repeat(400)]) {
+      check('65226', bad);
+      check(bad, '1');
+    }
+    for (const bad of ['', '  ', '256', '0x100', 'globalOops', 'everywhere', '255 extra']) check('65226', bad);
+    for (const bad of ['16777216', '0x1000000']) check(bad, '1');
+  } finally {
+    j1939TxFrame = original;
+    pgn.value = pgn.defaultValue;
+    da.value = da.defaultValue;
+    j1939Clear();
+  }
+  return issues;
+})) fail(where, issue);
+
 where = 'J1939 address reuse';
 for (const issue of await page.evaluate(() => {
   const issues = [];

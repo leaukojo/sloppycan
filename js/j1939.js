@@ -811,36 +811,29 @@ function j1939ReqNote(pgn, outcome) {
   j1939ReqLast = { ts: Date.now(), pgn, outcome };
   const el = document.getElementById('j1939ReqStatus');
   // The readout sits in the sub-tab bar and is cut to fit; the whole of it is the tooltip.
-  if (el) el.textContent = el.title = j1939PgnLabel(pgn) + ' - ' + outcome;
+  if (el) el.textContent = el.title = pgn == null ? outcome : j1939PgnLabel(pgn) + ' - ' + outcome;
 }
 
 // ── Client ──────────────────────────────────────────────────────────────────
-// The bar's Send button. Reads the PGN box (0x-prefixed hex, else decimal - canParseIntAuto's
-// rules) and the destination, then puts a real 59904 on the bus from the tool address. The
-// server above answers it exactly the way it would answer a laptop plugged into the same
-// connector: the exchange is not short-circuited internally, it goes out and comes back.
+// Check the whole token and range before any bitwise conversion. The
+// shared auto-parser accepts prefixes and wraps large values to uint32.
+function j1939RequestNumber(text, max) {
+  if (!/^(?:[0-9]+|0x[0-9a-f]+)$/i.test(text)) return null;
+  const value = Number(text);
+  return value <= max ? value : null;
+}
+
 function j1939SendRequest() {
   const pgnEl = document.getElementById('j1939ReqPgn');
   const daEl  = document.getElementById('j1939ReqDa');
-  // The box starts EMPTY so its datalist shows every answerable group (a browser filters the list
-  // by the typed value); empty asks for the placeholder's group.
-  const pgnText = pgnEl ? (pgnEl.value.trim() || pgnEl.placeholder) : '';
-  const pgn = window.canParseIntAuto ? window.canParseIntAuto(pgnText) : NaN;
-  if (!Number.isFinite(pgn) || pgn > 0xFFFFFF) { j1939ReqNote(0, 'not a PGN'); return; }
-
-  let da = 0xFF;
-  if (daEl) {
-    const raw = (daEl.value || '').trim();
-    if (!raw || /^(every|global)/i.test(raw)) {
-      da = 0xFF;
-    } else {
-      const m = raw.match(/^(0x[0-9a-fA-F]+|\d+)/);
-      const token = m ? m[1] : raw;
-      const v = window.canParseIntAuto ? window.canParseIntAuto(token) : parseInt(token, 10);
-      if (!Number.isFinite(v) || v < 0 || v > 255) { j1939ReqNote(pgn, 'invalid destination address'); return; }
-      da = v & 0xFF;
-    }
-  }
+  // Empty PGN uses the advertised placeholder. Only an explicit destination
+  // may broadcast, including the original exact global aliases.
+  const pgn = j1939RequestNumber(pgnEl?.value.trim() || pgnEl?.placeholder, 0xFFFFFF);
+  if (pgn === null) { j1939ReqNote(null, 'not a PGN'); return; }
+  const raw = daEl?.value.trim() || '';
+  const global = ['global', 'every', 'every ecu', 'every ecu (global / 0xff)'].includes(raw.toLowerCase());
+  const da = global ? 0xFF : j1939RequestNumber(raw, 0xFF);
+  if (da === null) { j1939ReqNote(pgn, 'invalid destination address'); return; }
   // The readout is set BEFORE the frame goes out, because the frame comes straight back through
   // ingestFrame and the server writes the OUTCOME over it in the same call stack. Noting it
   // afterwards would report "requested" every time and hide the answer.
