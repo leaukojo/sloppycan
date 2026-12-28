@@ -427,3 +427,35 @@ adjustments as the previous pass.
 **Next** — Exercise ISO-TP “See CAN Traffic” with a restrictive toolbar
 filter, an expired exchange and a wrapped buffer. The jump currently searches
 the entire ring and uses that index to scroll a potentially filtered table.
+
+## ISO-TP “See CAN Traffic” after `297d453`
+
+Chromium held a mock gs_usb write, inserted 90 unrelated frames in the
+same millisecond, then completed the request and wrapped the ring. Clicking
+the ISO-TP button missed the request. Shrinking and growing the ring with
+an ID filter also placed the target outside the viewport.
+
+- **Request identity** — Return the recorded frame's sequence number to
+  the original log row for manual requests and logged OBD probes. The
+  button stays disabled until the first write succeeds. Preserve sequence
+  numbers on resize so neither resize nor Clear can reuse an old link.
+  The conversation holds only the number for navigation.
+- **Filtered navigation** — Resolve the retained entry before switching
+  tabs. If it expired or the filters hide it, explain why and stay put.
+  Otherwise pause auto-scroll, locate the entry in the refreshed filtered
+  rows and briefly highlight it. Filters stay unchanged.
+- **Shared links** — Simulated a stacked protocol row with a changing
+  timestamp. The same filtered positioning applies, and a time before the
+  oldest retained entry no longer selects the first row. These links still
+  use wall time and cannot distinguish frames in the same millisecond.
+
+Nine navigation failures reproduced on the original code, including a
+failed send with an active link and a stale link after Clear. The focused
+checks passed with the fixes, including viewport and highlight checks for
+the logged OBD probe. No devices or live connections were used.
+Syntax, static checks, six relay tests and the full Chromium smoke suite
+passed with unchanged goldens using the same local loopback runner.
+
+**Next** — Trace timestamps from ingestion to coalesced XCP, CANopen,
+CHAdeMO and DroneCAN rows. Check identical timestamps, a clock correction
+and synthetic timeout rows before extending exact frame links to those logs.

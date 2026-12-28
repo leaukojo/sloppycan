@@ -1080,6 +1080,101 @@ for (const f of await runGolden(browser, url('index.html'), { update: UPDATE_GOL
 where = 'golden frames (carlito-bridge.html)';
 if (!UPDATE_GOLDEN) for (const f of await runGoldenPackers(browser, url('carlito-bridge.html'))) fail(where, f);
 
+// Click the real ISO-TP link with a held write and unrelated traffic in the same millisecond.
+where = 'See CAN Traffic';
+await load('index.html');
+for (const issue of await page.evaluate(async () => {
+  const issues = [], el = id => document.getElementById(id);
+  applySettings(defaultWorkspaceData());
+  clearFrames();
+  setBufferSize(400);
+  switchViewTab('isotp');
+  connMode = 'gsusb'; busIsOpen = true;
+  let release;
+  usbSerDev = { transferOut: () => new Promise(resolve => { release = resolve; }) };
+  const push = (id, ts) => dumpLog.push({ id, ts, dlc: 1, data: [1] });
+  const button = () => el('isotpLog').querySelector('[data-entry-id]:last-child button[data-seecan]');
+  const wrap = el('dumpWrap');
+  const check = (entry, label) => {
+    const row = dumpRowEls.get(entry);
+    const top = row?.getBoundingClientRect().top - wrap.getBoundingClientRect().top;
+    if (!dumpViewActive || !dumpScrollLocked || !row?.classList.contains('settings-flash') || top < 0 || top + DUMP_ROW_H > wrap.clientHeight)
+      issues.push(label + ' missed target');
+  };
+  for (let i = 0; i < 300; i++) push(1, 100 + i);
+  const now = Date.now;
+  Date.now = () => 500;
+  el('isotpInput').value = '22 F1 90';
+  const sending = isotpSend();
+  const link = button();
+  if (!link.disabled) issues.push('pending write has an active jump');
+  for (let i = 0; i < 90; i++) push(2, 500);
+  release({ status: 'ok' });
+  await sending;
+  Date.now = now;
+  isotpCancelAll(); isotpPendingEl = null;
+  const tx = dumpLog.get(dumpLog.size - 1);
+  for (let i = 0; i < 150; i++) push(3, 501 + i);
+  link.click();
+  check(tx, 'same timestamp after wrap');
+  switchViewTab('isotp');
+  setBufferSize(260);
+  setBufferSize(500);
+  el('filterIds').value = '7E1,3';
+  onFilterChange();
+  link.click();
+  check(tx, 'filtered after shrink/grow');
+  if (el('filterIds').value !== '7E1,3') issues.push('jump changed filters');
+  switchViewTab('isotp');
+  el('filterOnlyRx').checked = true;
+  onFilterChange();
+  link.click();
+  if (dumpViewActive || !/filter/i.test(el('toastHost').lastElementChild?.textContent))
+    issues.push('hidden TX jumped to unrelated RX');
+  switchViewTab('isotp');
+  el('filterOnlyRx').checked = false;
+  el('filterIds').value = '';
+  onFilterChange();
+  setBufferSize(100);
+  link.click();
+  if (dumpViewActive || !/no longer/i.test(el('toastHost').lastElementChild?.textContent))
+    issues.push('evicted TX jumped to unrelated frame');
+  switchViewTab('isotp');
+  clearFrames();
+  push(1, 500);
+  link.click();
+  if (dumpViewActive) issues.push('old link reused a timestamp after Clear');
+  switchViewTab('isotp');
+  usbSerDev.transferOut = async () => ({ status: 'stall' });
+  el('isotpInput').value = '10 01';
+  await isotpSend();
+  if (!button().disabled) issues.push('failed TX has an active jump');
+  usbSerDev.transferOut = async () => ({ status: 'ok' });
+  if (!obdRequest([1, 0], { log: true })) issues.push('probe request rejected');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const probe = dumpLog.get(dumpLog.size - 1);
+  button().click();
+  check(probe, 'logged OBD probe');
+  clearIsotpLog();
+  switchViewTab('xcp');
+  clearFrames();
+  const row = document.createElement('div');
+  row.innerHTML = '<a data-seecan="" href="#">jump</a>';
+  el('xcp-log').appendChild(row);
+  for (let i = 0; i < 100; i++) push(i < 50 ? 1 : 2, 100 + i);
+  el('filterIds').value = '2';
+  onFilterChange();
+  row.dataset.seecanTs = '150';
+  row.firstChild.click();
+  check(dumpLog.get(50), 'stacked log under filter');
+  switchViewTab('xcp');
+  row.dataset.seecanTs = '99';
+  row.firstChild.click();
+  if (dumpViewActive) issues.push('expired stacked log jumped to first retained row');
+  usbSerDev = null; busIsOpen = false;
+  return issues;
+})) fail(where, issue);
+
 // Capture the actual download Blob. A tiny ring makes whole laps between paints deterministic.
 where = 'Traffic Dump and CSV';
 await load('index.html');

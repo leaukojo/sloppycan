@@ -196,6 +196,8 @@ function setBufferSize(size) {
   // Copy existing entries that fit
   const keep = Math.min(dumpLog.size, size);
   const offset = dumpLog.size - keep;
+  // Preserve absolute sequence numbers, including the next push after an empty resize.
+  newLog.pushed = dumpLog.pushed - keep;
   for (let i = 0; i < keep; i++) newLog.push(dumpLog.get(offset + i));
   dumpLog = newLog;
   dumpLastFirst = -1; dumpLastLast = -1; dumpLastPushed = -1;
@@ -557,14 +559,15 @@ async function sendAndRecordTx(frame) {
   const generation = txLockGeneration;
   await txTransmitRaw(frame);
   if (generation !== txLockGeneration) throw new Error('Connection changed during TX');
-  recordTxFrame(frame.id, frame.isExt, frame.isRtr, frame.dlc, frame.data);
+  return recordTxFrame(frame.id, frame.isExt, frame.isRtr, frame.dlc, frame.data);
 }
 
 // Record a transmitted frame in the dump and frames map. Callers own the
 // data array and must not modify it after handing it to the capture.
 function recordTxFrame(id, isExt, isRtr, dlc, data) {
   const now = Date.now();
-  dumpLog.push({ ts: now, isTx: true, id, isExt, isRtr, dlc, data });
+  const entry = { ts: now, isTx: true, id, isExt, isRtr, dlc, data };
+  dumpLog.push(entry);
   const key = frameKey({ isExt, id });
   if (frames.has(key)) {
     const ex = frames.get(key);
@@ -577,6 +580,7 @@ function recordTxFrame(id, isExt, isRtr, dlc, data) {
       hasRx: false, hasTx: true });
   }
   if (window.scriptLinkFrame) scriptLinkFrame({ id, isExt, isRtr, dlc, data }); // ← Script link hook (our own TX)
+  return entry.seq;
 }
 
 async function txSendOne(msg) {
@@ -3290,7 +3294,19 @@ function isotpBuildFrames(payload, cfg) {
 async function isotpTxCan(data, cfg, txIdOverride) {
   if (document.getElementById('listenOnly').checked) throw new Error('Bus is listen-only');
   const txId = txIdOverride ?? cfg.txId;
-  await sendAndRecordTx({ id: txId, isExt: cfg.isExt, isRtr: false, dlc: data.length, data: [...data] });
+  return sendAndRecordTx({ id: txId, isExt: cfg.isExt, isRtr: false, dlc: data.length, data: [...data] });
+}
+
+// Bind the actual first request frame to its own log row, even if another
+// request takes over while the write is pending. Keep no payloads alive on eviction.
+async function isotpSendFirst(data, cfg, wrap) {
+  const seq = await isotpTxCan(data, cfg);
+  if (!wrap.isConnected) return; // silent watches and cleared logs
+  const link = wrap.querySelector('[data-seecan]');
+  if (link) {
+    link.dataset.seecanSeq = seq;
+    link.disabled = false;
+  }
 }
 
 // Send a Flow Control frame (CTS) from tester to ECU.
@@ -3738,14 +3754,17 @@ window.setHtmlIfChanged = setHtmlIfChanged;
 window.renderKeyedRows  = renderKeyedRows;
 window.renderKeyedTable = renderKeyedTable;
 
-// One delegated listener for every "see CAN traffic" ⊞ link (data-seecan="<ts>"), so generated rows
-// carry no inline handler. A link with an EMPTY data-seecan takes the ts from its row's
-// data-seecan-ts: a coalesced log row's ts moves with every merged frame, and keeping it off the
-// link's markup is what keeps the link the same node.
+// ISO-TP buttons gain data-seecan-seq once the first frame is recorded.
+// Stacked logs keep the timestamp on the row so merging frames preserves the link node.
 document.addEventListener('click', e => {
   const a = e.target.closest && e.target.closest('[data-seecan]');
   if (!a) return;
   e.preventDefault();
+  if (a.disabled) return;
+  if (a.dataset.seecanSeq !== undefined) {
+    jumpToDumpEntry(+a.dataset.seecanSeq);
+    return;
+  }
   const row = a.closest('[data-seecan-ts]');
   isotpSeeCanTraffic(+(a.dataset.seecan || (row && row.dataset.seecanTs)));
 });
@@ -3777,7 +3796,6 @@ function isotpAppendEntry(payload) {
   const id   = 'u' + (isotpEntrySeq++);
   const hex  = payload.map(b => b.toString(16).toUpperCase().padStart(2,'0')).join(' ');
   const txD  = udsSection(decodePayload(payload), id + 't');
-  const sendTs = Date.now();
   const wrap = document.createElement('div');
   wrap.dataset.entryId = id;
   wrap.dataset.txHex   = hex;
@@ -3787,7 +3805,7 @@ function isotpAppendEntry(payload) {
       `<span style="color:var(--amber);font-weight:700;font-size:var(--fs-s);min-width:22px;flex-shrink:0">TX</span>` +
       `<span style="color:var(--text);letter-spacing:0.05em;word-break:break-all;font-size:var(--fs-m)">${escHtml(hex)}</span>` +
       `<span style="color:var(--text3);font-size:var(--fs-s);margin-left:auto;white-space:nowrap;padding-left:12px">${isotpTs()}</span>` +
-      `<button type="button" data-seecan="${sendTs}"` +
+      `<button type="button" data-seecan="" disabled` +
         ` style="font-size:var(--fs-s);color:var(--blue);background:none;border:none;cursor:pointer;white-space:nowrap;padding-left:8px;flex-shrink:0"` +
         ` title="Jump to this exchange in the Traffic Dump (pauses auto-scroll)">⊞ See CAN Traffic</button>` +
       `<a class="isotp-explainer-btn" href="${isotpExplainerUrl(hex, '')}" target="_blank"` +
@@ -3962,21 +3980,31 @@ function isotpProtoSwitchWarn() {
   log.insertBefore(el, log.firstChild);
 }
 
-// "See CAN Traffic": jump to the Traffic Dump at this exchange's send time, paused.
+// Stacked protocol logs provide timestamps. Keep their existing nearest
+// following frame lookup, then navigate in the same filtered space as ISO-TP.
 function isotpSeeCanTraffic(targetTs) {
-  switchViewTab('dump');
-  dumpScrollLocked = true;
-  dumpAutoScroll   = false;
-  const sbtn = document.getElementById('dumpScrollBtn');
-  if (sbtn) { sbtn.textContent = '▶ Resume scroll'; sbtn.classList.add('active-notch'); }
-  // First dump entry at/after the send time (binary search - dumpLog is time-ordered).
   const n = dumpLog.size;
+  if (!n || targetTs < dumpLog.get(0).ts) return jumpToDumpEntry(-1);
   let lo = 0, hi = n;
   while (lo < hi) { const mid = (lo + hi) >> 1; if (dumpLog.get(mid).ts < targetTs) lo = mid + 1; else hi = mid; }
-  const idx  = Math.min(lo, Math.max(0, n - 1));
+  jumpToDumpEntry(dumpLog.get(Math.min(lo, n - 1)).seq);
+}
+
+function jumpToDumpEntry(seq) {
+  const idx = seq - (dumpLog.pushed - dumpLog.size);
+  if (!Number.isInteger(idx) || idx < 0 || idx >= dumpLog.size)
+    return showToast('This frame is no longer in the Traffic Dump.', 'warn');
+  const entry = dumpLog.get(idx);
+  if (!applyFilter(entry, getFilter()))
+    return showToast('The current filters hide this frame. Adjust the filters and try again.', 'warn');
+
+  if (!dumpScrollLocked) toggleDumpScroll();
+  switchViewTab('dump'); // renderDump refreshes the filtered cache before we use it
+  const row = dumpFilterCache ? dumpFilterCache.indexOf(entry) : idx;
   const wrap = document.getElementById('dumpWrap');
-  wrap.scrollTop = Math.max(0, idx * DUMP_ROW_H - DUMP_ROW_H * 3);
+  wrap.scrollTop = Math.max(0, (row - 3) * DUMP_ROW_H);
   renderDump();
+  flashEls(dumpRowEls.get(entry));
 }
 
 // ── Send ─────────────────────────────────────────────────────────────────────
@@ -4031,7 +4059,7 @@ async function isotpSend() {
 
   const frames = isotpBuildFrames(payload, cfg);
   const epoch  = isotpEpoch;
-  try { await isotpTxCan(frames[0], cfg); }
+  try { await isotpSendFirst(frames[0], cfg, isotpPendingEl); }
   catch (e) { isotpTxFailed(e, epoch); return; }
   if (epoch !== isotpEpoch) return;   // cancelled or replaced during the write (another send, a disconnect)
   if (frames.length === 1) {
@@ -4394,7 +4422,7 @@ function obdRequest(payload, opts) {
   obdCaptureCb = opts.onDone || null;
   isotpPendingEl = opts.log ? isotpAppendEntry(payload) : document.createElement('div');
   const frames = isotpBuildFrames(payload, cfg);
-  isotpTxCan(frames[0], cfg).catch(e => log(`ISO-TP send failed: ${e.message}`, 'err'));  // async, fire-and-forget; the timer below ends it (an immediate error would make the watch pump retry every tick)
+  isotpSendFirst(frames[0], cfg, isotpPendingEl).catch(e => log(`ISO-TP send failed: ${e.message}`, 'err'));  // async, fire-and-forget; the timer below ends it (an immediate error would make the watch pump retry every tick)
   if (frames.length > 1) { isotpTxQueue = frames.slice(1); isotpCfBlkCnt = 0; }
   isotpArmTimer();
   if (demoMode && !paused) demoIsoTpRespond(payload, cfg);
