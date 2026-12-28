@@ -504,8 +504,9 @@ function decodeToken(token, fmt) {
     return [decodeObdBytes(bytes[0], bytes[1])];
   }
   if (fmt === 'uds') {
-    if (bytes.length < 3) return [{ error: `UDS DTC needs 3 bytes (+ optional status).` }];
-    return [decodeUds(bytes[0], bytes[1], bytes[2], bytes.length >= 4 ? bytes[3] : undefined)];
+    if (bytes.length !== 3 && bytes.length !== 4)
+      return [{ error: `A UDS code needs 3 bytes plus an optional status byte. Got ${bytes.length} bytes. Separate codes with commas or new lines.` }];
+    return [decodeUds(bytes[0], bytes[1], bytes[2], bytes[3])];
   }
   if (fmt === 'j1939') {
     if (bytes.length !== 4) return [{ error: `J1939 record needs exactly 4 bytes (got ${bytes.length}).` }];

@@ -1170,6 +1170,98 @@ for (const issue of await page.evaluate(async () => {
   return issues;
 })) fail(where, issue);
 
+// Exercise the rendered DTC links as well as the plain-text decode.
+where = 'diagnostic trouble-code records';
+await load('index.html');
+for (const issue of await page.evaluate(() => {
+  const issues = [];
+  const decode = bytes => {
+    const result = udsDecode(bytes);
+    const wrap = document.createElement('div');
+    wrap.innerHTML = udsSection(result, 'dtcTest');
+    const links = [...wrap.querySelectorAll('a')].map(a => new URL(a.href).searchParams);
+    return { ...result, links };
+  };
+  const malformed = (bytes, complete = 0) => {
+    const d = decode(bytes);
+    if (!d.summary.includes('malformed') || /no DTCs|· none/.test(d.summary) ||
+        !d.rows.some(r => r.k === 'Raw' && r.v === udsBytesHex(bytes)) ||
+        d.links.length !== complete || d.rows.some(r => r.k === 'DTCs' && r.v === 'none'))
+      issues.push('incomplete record ' + udsBytesHex(bytes));
+    return d;
+  };
+  const header = [0x59, 2, 0xFF], a = [1, 0x33, 4, 0x2F], b = [4, 0x20, 0, 8];
+  const full = decode([...header, ...a, ...b]);
+  if (full.links.length !== 2 || full.links[0].get('bytes') !== '01 33 04 2F' ||
+      full.links[1].get('bytes') !== '04 20 00 08' || full.links.some(q => q.get('fmt') !== 'uds') ||
+      !full.rows.some(r => r.k === 'DTCs' && r.v.includes('confirmedDTC')))
+    issues.push('UDS status or link changed');
+  if (!decode(header).summary.includes('no DTCs')) issues.push('valid empty UDS list');
+  malformed(header.slice(0, 2));
+  for (let n = 1; n < 4; n++) {
+    malformed([...header, ...a.slice(0, n)]);
+    const partial = malformed([...header, ...a, ...b.slice(0, n)], 1);
+    if (partial.links[0]?.get('bytes') !== '01 33 04 2F') issues.push('lost complete prefix');
+  }
+  for (const bytes of [[0x59, 1, 0xFF, 1, 0], [0x59, 6, 1, 2, 3], [0x19, 6, 1, 2, 3], [0x19, 2]])
+    malformed(bytes);
+  if (!decode([0x59, 1, 0xFF, 1, 1, 2]).summary.includes('258 DTC(s)') ||
+      decode([0x59, 6, ...a, 1, 7]).links[0]?.get('bytes') !== '01 33 04 2F')
+    issues.push('UDS count or extended record');
+  const severity = decode([0x19, 7, 0x80, 0x04]);
+  if (!severity.rows.some(r => r.k === 'Severity mask' && r.v === '0x80') ||
+      !severity.rows.some(r => r.k === 'Status mask' && r.v === '0x04'))
+    issues.push('DTC severity and status masks mixed up');
+  malformed([0x19, 8, 0x80]);
+  malformed([0x59, 7, 0xFF, 1, 0]);
+  for (const [mask, expected] of [[0,0], [1,1], [8,2], [255,2]]) {
+    const count = decode(demoUdsResponse([0x19, 1, mask]));
+    const list = decode(demoUdsResponse([0x19, 2, mask]));
+    if (list.links.length !== expected || !count.rows.some(r => r.k === 'DTC count' && r.v === String(expected)))
+      issues.push('Demo DTC count disagrees with list for mask ' + mask);
+  }
+  if (!decode(demoUdsResponse([0x19, 7, 0x20, 1])).summary.includes('1 DTC(s)') ||
+      demoUdsResponse([0x19, 7, 0xFF])[0] !== 0x7F) issues.push('Demo severity count');
+  for (const mode of [3, 7, 10]) {
+    const sid = mode + 0x40;
+    const one = decode([sid, 1, 3, 1]);
+    if (one.links.length !== 1 || one.links[0].get('q') !== 'P0301' || one.links[0].get('fmt') !== 'obdcode')
+      issues.push('OBD count shifted code ' + mode);
+    if (!decode([sid, 0]).summary.includes('none')) issues.push('valid empty OBD list');
+    malformed([sid]);
+    malformed([sid, 1, 3]);
+    malformed([sid, 1, 0, 0]);
+    malformed([sid, 0, 3, 1]);
+    malformed([sid, 2, 3, 1, 4]);
+    if (decode(demoObdResponse([mode])).links.map(q => q.get('q')).join() !== 'P0133,P0420' ||
+        decode(demoObdResponse2([mode])).links[0]?.get('q') !== 'P0700')
+      issues.push('Demo DTCs changed ' + mode);
+  }
+  return issues;
+})) fail(where, issue);
+
+where = 'standalone DTC decoder';
+await load('explainers/dtc.html');
+for (const issue of await page.evaluate(() => {
+  const issues = [];
+  const card = (value, format) => {
+    document.getElementById('fmtSel').value = format;
+    document.getElementById('dtcInput').value = value;
+    decode();
+    return document.getElementById('results').textContent;
+  };
+  if (!card('P0301', 'obdcode').includes('P0301') ||
+      !card('01 33 04', 'uds').includes('P013304') ||
+      !card('01 33 04 2F', 'uds').includes('confirmedDTC')) issues.push('valid DTC details');
+  for (const value of ['01 33', '01 33 04 2F 04', '01 33 04 2F 04 20 00 08']) {
+    if (card(value, 'uds').includes('P013304') || !decodeToken(value, 'uds')[0].error)
+      issues.push('accepted ambiguous UDS length ' + value);
+  }
+  const two = card('01 33 04 2F,04 20 00 08', 'uds');
+  if (!two.includes('P013304') || !two.includes('P042000')) issues.push('lost separate DTCs');
+  return issues;
+})) fail(where, issue);
+
 // Truncated UDS requests and replies must remain visible in the conversation.
 where = 'UDS truncated records';
 await load('index.html');

@@ -656,3 +656,49 @@ showing a maximum of −1 bytes.
 **Next** — Check incomplete repeated records in ReadDTCInformation
 responses, especially whether trailing bytes disappear after a complete
 DTC. This remains unverified. No change to transmission or framing.
+
+## Diagnostic trouble-code records after `b783f3a`
+
+The original conversation decoder failed 26 focused checks. The standalone
+decoder also accepted five or eight bytes as one UDS code, silently dropping
+everything after byte four.
+
+- **UDS** — Require the availability mask for the supported status lists.
+  Preserve complete four-byte records, including status and links, and flag
+  a one-, two- or three-byte tail with the raw payload. Only a valid empty
+  list says “no DTCs”. Check the count, extended-data header, masks and
+  DTC selection fields. Keep severity and status masks separate. Demo
+  count and list replies now filter the same two synthetic faults. Both
+  use severity 0x20 for the Demo severity-count example.
+- **OBD** — The [CAN example](../../explainers/obd2-explainer.html)
+  `43 01 03 01` displayed P0103 instead of P0301. Both Demo responders had
+  omitted the count, hiding this misalignment. Respect the count in stored,
+  pending and permanent code lists. Reject empty counted slots and show
+  mismatches as raw bytes without guessing between competing alignments.
+  Old count-free Demo payloads are no longer interpreted as CAN lists.
+- **Standalone** — An explicit UDS entry accepts three code bytes plus
+  optional status. Enter multiple codes on separate lines or with commas.
+  Checked the rendered links, status labels, error cards and valid inputs.
+- **Verification** — A synthetic sweep kept the complete code and link in
+  6,912 partial UDS lists across the nine supported list subfunctions,
+  256 statuses and three tail lengths. Checked all 768 counted OBD lists
+  across three modes and counts 0–255, plus length mismatches. JavaScript
+  syntax, static checks, the contract copy check, Python compilation and
+  six relay tests passed. No live device or tunnel was involved.
+  Focused regressions and the full Chromium suite passed with unchanged
+  goldens on the same loopback runner.
+
+**Next priority — diagnostic request palette.** In local Chromium, changing
+the ReadDTCInformation selector generated previews `19 06 FF` and
+`19 07 FF`. The first lacks a complete DTC and record selector. The second
+lacks a separate status mask. The shared Status mask field also appended
+FF to `19 0A`. No send was required to reproduce this. Check subfunction
+visibility, exact preview and mock send bytes together, then audit Demo's
+generic fallback for unimplemented 0x19 replies. This pass left the active
+request builder unchanged.
+
+**Remaining review** — The original module groups and eleven marked
+explainers have had a first pass. Prioritize concrete inconsistencies at
+module boundaries, including matching the standalone decoder to J1939 DM
+record lengths and links. That comparison remains unverified. Human review
+of teaching pages and physical interoperability are outside this pass.

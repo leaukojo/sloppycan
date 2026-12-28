@@ -100,17 +100,24 @@ function obdDecode(bytes) {
   let summary = `OBD-II Mode ${udsH(rawMode)} · ${modeName}`;
 
   if (rawMode === 0x03 || rawMode === 0x07 || rawMode === 0x0A) {
-    // No PID - just DTC request/list
-    if (isResp && bytes.length > 1) {
+    // CAN responses carry a count before the two-byte codes. ISO-TP has
+    // already removed frame padding. Do not guess alignment on a mismatch.
+    if (isResp) {
+      summary = `OBD-II Response · ${modeName}`;
+      if (bytes.length < 2) return udsMalformed(bytes, 'positive', summary, rows, 'missing DTC count');
+      const count = bytes[1];
+      add('DTC count', String(count));
+      if (bytes.length !== 2 + count * 2)
+        return udsMalformed(bytes, 'positive', summary, rows, 'DTC count does not match payload');
       const dtcs = [];
-      for (let i = 1; i + 1 < bytes.length; i += 2) {
+      for (let i = 2; i < bytes.length; i += 2) {
         const w = (bytes[i] << 8) | bytes[i+1];
-        if (w === 0) continue;
+        if (!w) return udsMalformed(bytes, 'positive', summary, rows, 'empty DTC in counted list');
         dtcs.push(obdDtcCode(w).code);
       }
       if (dtcs.length) rows.push({ k:'DTCs', v:dtcs.join('  '), vHtml:dtcs.map(c => dtcLink(c, `q=${c}&fmt=obdcode`)).join('  ') });
       else add('DTCs', 'none');
-      summary = `OBD-II Response · ${modeName}${dtcs.length ? ' · ' + dtcs.join(' ') : ' · none'}`;
+      summary += dtcs.length ? ' · ' + dtcs.join(' ') : ' · none';
     }
   } else if (rawMode === 0x04) {
     summary = isResp ? 'OBD-II Response · DTCs cleared' : 'OBD-II Clear DTCs & Reset MIL';
@@ -285,8 +292,17 @@ function udsDecodeReq(bytes,sid){
     case 0x11:{const n=UDS_RESET[sfV]||udsH(sfV);add('Reset type',`${udsH(sfV)}  ${n}`);if(sfSPR)add('Suppress PR','yes');summary=`${sNm} · ${n}`;break;}
     case 0x14:{if(bytes.length>=4){const g=(bytes[1]<<16)|(bytes[2]<<8)|bytes[3];add('Group of DTC',g===0xFFFFFF?'0xFFFFFF (all)':udsH(g,6));summary=`${sNm} · ${g===0xFFFFFF?'all':udsH(g,6)}`;}break;}
     case 0x19:{const n=UDS_DTC_SF[sfV]||udsH(sfV);add('Sub-function',`${udsH(sfV)}  ${n}`);if(sfSPR)add('Suppress PR','yes');summary=`${sNm} · ${n}`;
-      if([0x01,0x02,0x07,0x08,0x0F,0x11,0x12,0x13,0x17].includes(sfV)&&bytes.length>2)add('Status mask',udsH(bytes[2]));
-      if([0x04,0x06,0x09,0x10].includes(sfV)&&bytes.length>4){add('DTC',udsDTC(bytes[2],bytes[3],bytes[4]));if(bytes.length>5)add('Record number',udsH(bytes[5]));}
+      if([0x01,0x02,0x07,0x08,0x0F,0x11,0x12,0x13,0x17].includes(sfV)){
+        const severity=sfV===0x07 || sfV===0x08;
+        if(bytes.length<(severity?4:3))return udsMalformed(bytes,'request',summary,rows,'truncated DTC mask');
+        if(severity)add('Severity mask',udsH(bytes[2]));
+        add('Status mask',udsH(bytes[severity?3:2]));
+      }
+      if([0x04,0x06,0x09,0x10].includes(sfV)){
+        if(bytes.length<(sfV===0x09?5:6))return udsMalformed(bytes,'request',summary,rows,'truncated DTC selection');
+        add('DTC',udsDTC(bytes[2],bytes[3],bytes[4]));
+        if(sfV!==0x09)add('Record number',udsH(bytes[5]));
+      }
       break;}
     case 0x22:{const dids=[];for(let i=1;i+1<bytes.length;i+=2){const d=(bytes[i]<<8)|bytes[i+1];dids.push(udsH(d,4));add('DID',udsH(d,4));}summary=`${sNm} · ${dids.join(', ')}`;break;}
     case 0x23:case 0x34:case 0x35:case 0x3D:{
@@ -345,13 +361,39 @@ function udsDecodeRsp(bytes,sid){
     case 0x11:{const n=UDS_RESET[sfV]||udsH(sfV);add('Reset type',`${udsH(sfV)}  ${n}`);summary=`PositiveResponse · ${sNm} · ${n}`;break;}
     case 0x14:{summary=`PositiveResponse · ${sNm} · cleared`;break;}
     case 0x19:{const n=UDS_DTC_SF[sfV]||udsH(sfV);add('Sub-function',`${udsH(sfV)}  ${n}`);summary=`PositiveResponse · ${sNm} · ${n}`;
-      if(sfV===0x01&&bytes.length>=6){add('Status avail mask',udsH(bytes[2]));add('DTC format',udsH(bytes[3]));const cnt=(bytes[4]<<8)|bytes[5];add('DTC count',String(cnt));summary+=` · ${cnt} DTC(s)`;}
-      else if([0x02,0x0A,0x0B,0x0C,0x0D,0x0E,0x0F,0x13,0x15].includes(sfV)){
-        if(bytes.length>=3)add('Status avail mask',udsH(bytes[2]));
-        const dtcs=[],dtcHtml=[];let i=3;while(i+3<bytes.length){const a=bytes[i],b=bytes[i+1],c=bytes[i+2],st=bytes[i+3],code=udsDTC(a,b,c);dtcs.push(`${code}  status ${udsH(st)} (${udsDTCStatus(st)})`);dtcHtml.push(`${dtcLink(code,`bytes=${dtcHexQ([a,b,c,st])}&fmt=uds`)}  <span style="color:var(--text2)">status ${udsH(st)} (${escHtml(udsDTCStatus(st))})</span>`);i+=4;}
-        if(dtcs.length){rows.push({k:'DTCs',v:dtcs.join('\n'),vHtml:dtcHtml.join('<br>')});summary+=` · ${dtcs.length} DTC(s)`;}else{add('DTCs','none');summary+=' · no DTCs';}
+      const malformed=error=>udsMalformed(bytes,'positive',summary,rows,error);
+      if(sfV===0x01 || sfV===0x07){
+        if(bytes.length<6)return malformed('truncated DTC count');
+        add('Status avail mask',udsH(bytes[2]));
+        add('DTC format',udsH(bytes[3]));
+        const cnt=(bytes[4]<<8)|bytes[5];
+        add('DTC count',String(cnt));
+        summary+=` · ${cnt} DTC(s)`;
+      }else if([0x02,0x0A,0x0B,0x0C,0x0D,0x0E,0x0F,0x13,0x15].includes(sfV)){
+        if(bytes.length<3)return malformed('missing DTC status availability mask');
+        add('Status avail mask',udsH(bytes[2]));
+        const dtcs=[],dtcHtml=[];
+        let i=3;
+        for(;i+4<=bytes.length;i+=4){
+          const record=bytes.slice(i,i+4);
+          const [a,b,c,st]=record,code=udsDTC(a,b,c);
+          const status=`status ${udsH(st)} (${udsDTCStatus(st)})`;
+          dtcs.push(`${code}  ${status}`);
+          dtcHtml.push(`${dtcLink(code,`bytes=${dtcHexQ(record)}&fmt=uds`)}  <span style="color:var(--text2)">${escHtml(status)}</span>`);
+        }
+        if(dtcs.length){
+          rows.push({k:'DTCs',v:dtcs.join('\n'),vHtml:dtcHtml.join('<br>')});
+          summary+=` · ${dtcs.length} DTC(s)`;
+        }
+        if(i!==bytes.length)return malformed(`truncated DTC record, ${bytes.length-i} of 4 bytes`);
+        if(!dtcs.length){add('DTCs','none');summary+=' · no DTCs';}
+      }else if([0x06,0x10].includes(sfV)){
+        if(bytes.length<6)return malformed('truncated DTC and status');
+        const code=udsDTC(bytes[2],bytes[3],bytes[4]);
+        rows.push({k:'DTC',v:code,vHtml:dtcLink(code,`bytes=${dtcHexQ(bytes.slice(2,6))}&fmt=uds`)});
+        add('Status',`${udsH(bytes[5])}  ${udsDTCStatus(bytes[5])}`);
+        if(bytes.length>6)add('Ext data',udsBytesHex(bytes.slice(6)));
       }
-      else if([0x06,0x10].includes(sfV)&&bytes.length>=5){const a=bytes[2],b=bytes[3],c=bytes[4],st=bytes.length>=6?bytes[5]:null,code=udsDTC(a,b,c);rows.push({k:'DTC',v:code,vHtml:dtcLink(code,`bytes=${dtcHexQ(st!==null?[a,b,c,st]:[a,b,c])}&fmt=uds`)});if(bytes.length>=6)add('Status',`${udsH(bytes[5])}  ${udsDTCStatus(bytes[5])}`);if(bytes.length>6)add('Ext data',udsBytesHex(bytes.slice(6)));}
       break;}
     case 0x22:{if(bytes.length>=3){const d=(bytes[1]<<8)|bytes[2];add('DID',udsH(d,4));const data=bytes.slice(3);if(data.length){add('Data',`${udsBytesHex(data.slice(0,32))}${data.length>32?'…':''}  (${data.length} bytes)`);const asc=data.map(b=>b>=32&&b<127?String.fromCharCode(b):'.').join('');if(asc.replace(/\./g,'').length>=2)add('ASCII',asc);}summary=`PositiveResponse · ${sNm} · ${udsH(d,4)}`;}break;}
     case 0x23:{if(bytes.length>1){const d=bytes.slice(1);add('Data',`${udsBytesHex(d.slice(0,32))}${d.length>32?'…':''}  (${d.length} bytes)`);summary=`PositiveResponse · ${sNm} · ${d.length} bytes`;}break;}

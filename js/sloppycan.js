@@ -3073,7 +3073,7 @@ function demoObdResponse2(req) {
     if (pid === 0x1C) return [0x41, 0x1C, 0x06];
     return null;
   }
-  if (mode === 0x03 || mode === 0x07 || mode === 0x0A) return [mode + 0x40, 0x07, 0x00]; // P0700
+  if (mode === 0x03 || mode === 0x07 || mode === 0x0A) return [mode + 0x40, 1, 0x07, 0x00]; // P0700
   if (mode === 0x04) return [0x44];
   return null;
 }
@@ -3110,8 +3110,8 @@ function demoObdResponse(req) {
     }
   }
   if (mode === 0x03 || mode === 0x07 || mode === 0x0A) {
-    // Stored / pending / permanent DTCs (pairs, no count byte - matches obdDecode)
-    return [mode + 0x40, 0x01, 0x33, 0x04, 0x20]; // P0133, P0420
+    // Stored / pending / permanent DTCs (count followed by two-byte codes)
+    return [mode + 0x40, 2, 0x01, 0x33, 0x04, 0x20]; // P0133, P0420
   }
   if (mode === 0x04) return [0x44];                                    // DTCs cleared
   if (mode === 0x09 && req[1] === 0x02) {
@@ -3178,10 +3178,19 @@ function demoUdsResponse(req) {
     case 0x11: return [0x51, req[1] ?? 0x01];                          // ECUReset
     case 0x3E: return [0x7E, req[1] ?? 0x00];                          // TesterPresent
     case 0x14: return [0x54];                                          // ClearDiagnosticInformation
-    case 0x19: // ReadDTCInformation - for reportDTCByStatusMask, return two DTCs
-      return (req[1] === 0x02)
-        ? [0x59, 0x02, 0xFF, 0x01,0x33,0x04, 0x2F, 0x04,0x20,0x00, 0x08] // P0133, P0420
-        : [0x59, req[1] ?? 0x02, 0xFF];
+    case 0x19: { // ReadDTCInformation
+      const sf = req[1];
+      if (sf === 0x01 || sf === 0x02 || sf === 0x07) {
+        const severity = sf === 0x07;
+        if (req.length < (severity ? 4 : 3)) return [0x7F, 0x19, 0x13];
+        const mask = req[severity ? 3 : 2];
+        const records = [[0x01,0x33,0x04,0x2F], [0x04,0x20,0x00,0x08]]; // P0133, P0420
+        // Both synthetic faults have severity 0x20.
+        const matches = records.filter(r => (r[3] & mask) && (!severity || (req[2] & 0x20)));
+        return sf === 0x02 ? [0x59, sf, 0xFF, ...matches.flat()] : [0x59, sf, 0xFF, 0x01, 0, matches.length];
+      }
+      return [0x59, sf ?? 0x02, 0xFF];
+    }
     case 0x22: return [0x62, req[1] ?? 0xF1, req[2] ?? 0x84, ...ascii('SLOPPYCAN0DEMO')]; // ReadDataByIdentifier
     case 0x27: { // SecurityAccess: odd level = requestSeed (returns seed), even = sendKey
       const lvl = req[1] ?? 0x01;
