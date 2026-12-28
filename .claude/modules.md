@@ -9,7 +9,7 @@ revert`, which are navigation aids, not a removability promise), persistence via
 `collectSettings` / `applySettings` + a `window._<mod>Pending` + `window.<mod>ScheduleSave =
 scheduleSave` at startup. Reuse the core's `window.*` helpers rather than copying them:
 `withTxLock`, `canRelTs` / `canHexBytes` / `canParseIntAuto`, `txReady()` (open bus and not
-listen-only), `fuzzTxFrame(id, isExt, dlc, bytes)` (the TX seam: gs_usb branch + `dumpLog` /
+listen-only), `fuzzTxFrame(id, isExt, dlc, bytes, capture?)` (the TX seam: gs_usb branch + `dumpLog` /
 `frames` bookkeeping via `recordTxFrame`), `ingestFrame`, `canForward` (the gateway model).
 Explainer pages live in `explainers/`.
 
@@ -36,7 +36,12 @@ tick), the log ring (append, `logMax` cap, optional same-id `coalesce`), the tab
 here. A module keeps its decode, its top panel (`cfg.renderTop`), its row builder (`cfg.row`) and
 its TX logic, and calls `tab.markDirty()` / `pushLog(e)` / `clearLog()` / `render()`.
 
-`cfg = { wrapId, logElId, tableClass, theadHtml, emptyHtml, row(e), renderTop(), onTick?,
+For Traffic Dump links, pass `dumpSeq` from the second ingest argument to `pushLog`.
+Active sends can pass a fresh `capture` object to `fuzzTxFrame` and copy its `dumpSeq`
+on success. The factory links the first cell to the latest merged sample. DroneCAN
+uses the frame completing the transfer. Leave `dumpSeq` absent for synthetic events.
+
+`cfg = { wrapId, logElId, trafficLinkClass, tableClass, theadHtml, emptyHtml, row(e), renderTop(), onTick?,
 coalesce?(prev, e), renderMs=67, logMax=600, readoutElId?, txHintElId? }`. `row(e)` returns a
 `renderKeyedRows` row spec (`{ cls?, cells: [html | { html, lead?, cls?, style?, title?, span? }] }`),
 not HTML, so rows update in place. The pending / timer transaction machinery (`xcpPending`,

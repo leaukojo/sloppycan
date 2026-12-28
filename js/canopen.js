@@ -10,7 +10,7 @@
 //
 // INTEGRATION POINTS - the only changes required in the main files:
 //   sloppycan.js  ingestFrame(), after the xcp hook:
-//     if (window.canopenIngestFrame) canopenIngestFrame(frame);
+//     if (window.canopenIngestFrame) canopenIngestFrame(frame, dumpSeq);
 //   sloppycan.js  clearFrames(), at end:  if (window.canopenClear) canopenClear();
 //   sloppycan.js  disconnectSerial():     if (window.canopenStop) window.canopenStop();
 //   sloppycan.js  startup:  window.canopenScheduleSave = scheduleSave;
@@ -280,7 +280,7 @@ function coNodeFor(node) {
 }
 
 // ── Ingest hook ───────────────────────────────────────────────────────────────
-function canopenIngestFrame(frame) {
+function canopenIngestFrame(frame, dumpSeq) {
   if (frame.isExt || frame.isRtr) return;                             // CANopen is 11-bit only
   const id = frame.id, d = frame.data, ts = Date.now();
   // A configured response COB-ID need not fall in the default SDO range.
@@ -301,7 +301,7 @@ function canopenIngestFrame(frame) {
     case 'lss':    summary = '<span class="co-hex">' + coHexBytes(d) + '</span>'; break;
     default:       summary = '<span class="co-hex">' + coHexBytes(d) + '</span>';
   }
-  coTab.pushLog({ ts, id, node: c.node, kind: c.kind, type: c.type, data: Array.from(d), summary, emcy });
+  coTab.pushLog({ dumpSeq, ts, id, node: c.node, kind: c.kind, type: c.type, data: Array.from(d), summary, emcy });
 }
 
 function coTypeBadge(kind) {
@@ -339,10 +339,11 @@ async function coTx(bytes, summary) {
   }, coCfg.sdoTimeout || 1000);
   const current = () => coPending === pending && pending.timer === timer;
   coUpdateButtons();
-  const ok = await window.fuzzTxFrame(reqId, false, 8, bytes);
+  const capture = {};
+  const ok = await window.fuzzTxFrame(reqId, false, 8, bytes, capture);
   if (!current()) return;
   if (!ok) { coSdoFail('TX failed (bus closed?)'); return; }
-  coTab.pushLog({ ts: Date.now(), id: reqId, node, kind: 'sdo_rx', type: 'SDO rx', data: bytes.slice(), summary });
+  coTab.pushLog({ ...capture, ts: Date.now(), id: reqId, node, kind: 'sdo_rx', type: 'SDO rx', data: bytes.slice(), summary });
   if (window.canopenDemoActive?.()) setTimeout(() => {
     if (current() && window.canopenDemoActive?.()) coDemoServer(rspId, bytes);
   }, 15);
@@ -424,12 +425,13 @@ async function coNmt(cmd, target) {
   if (!coReady()) { coShowTxHint(); return; }
   if (!coConfirmSession()) return;
   const label = (CO_NMT_CMD[cmd] || coH(cmd)) + ' → ' + (target === 0 ? 'all nodes' : 'node ' + target);
-  // Optimistically reflect the commanded state for live UI feedback (unconfirmed - see coApplyNmtState).
-  coApplyNmtState([cmd, target]);
-  const ok = await window.fuzzTxFrame(0x000, false, 2, [cmd, target]);
-  coTab.pushLog({ ts: Date.now(), id: 0x000, node: 0, kind: 'nmt', type: 'NMT', data: [cmd, target], summary: label });
+  const capture = {};
+  const ok = await window.fuzzTxFrame(0x000, false, 2, [cmd, target], capture);
+  if (!ok) { coReadout('NMT TX failed: ' + label, true); return; }
+  coApplyNmtState([cmd, target]); // sent, still unconfirmed by the node
+  coTab.pushLog({ ...capture, ts: Date.now(), id: 0x000, node: 0, kind: 'nmt', type: 'NMT', data: [cmd, target], summary: label });
   if (window.canopenDemoActive && window.canopenDemoActive()) coDemoApplyNmt(cmd, target);
-  coReadout(ok ? ('NMT: ' + label) : ('NMT TX failed: ' + label));
+  coReadout('NMT: ' + label);
   coTab.markDirty();
 }
 
@@ -437,8 +439,10 @@ async function coNmt(cmd, target) {
 async function coSync() {
   if (!coReady()) { coShowTxHint(); return; }
   if (!coConfirmSession()) return;
-  await window.fuzzTxFrame(0x080, false, 0, []);
-  coTab.pushLog({ ts: Date.now(), id: 0x080, node: 0, kind: 'sync', type: 'SYNC', data: [], summary: 'SYNC' });
+  const capture = {};
+  const ok = await window.fuzzTxFrame(0x080, false, 0, [], capture);
+  if (!ok) { coReadout('SYNC TX failed', true); return; }
+  coTab.pushLog({ ...capture, ts: Date.now(), id: 0x080, node: 0, kind: 'sync', type: 'SYNC', data: [], summary: 'SYNC' });
   coReadout('SYNC sent'); coTab.markDirty();
 }
 
@@ -636,6 +640,7 @@ function canopenCfgMenu() {
 // Nodes & Control and Message Log are stacked in one view (Nodes on top via renderTop, Log below).
 const CO_TYPE_CLS = { emcy: 'emcy', sdo_rx: 'sdo', sdo_tx: 'sdo', hb: 'hb', nmt: 'nmt', pdo: 'pdo' };
 const coTab = window.makeStackedLogTab({
+  trafficLinkClass: 'co-seecan',
   wrapId: 'canopenWrap', logElId: 'co-log',
   readoutElId: 'co-readout', txHintElId: 'co-tx-hint',
   tableClass: 'co-tbl',
@@ -646,8 +651,8 @@ const coTab = window.makeStackedLogTab({
   coalesce: (prev, e) => e.kind === 'pdo' && prev.kind === 'pdo' && prev.id === e.id && (e.ts - prev.ts) < CO_PDO_COALESCE_MS,
   row: (e) => {
     const cnt = e.count && e.count > 1 ? ` <span style="color:var(--text3)">×${e.count}</span>` : '';
-    return { cls: e.emcy ? 'emcy-row' : '', data: { seecanTs: e.ts }, cells: [
-      { cls: 'co-ts', lead: '<a href="#" data-seecan="" title="See this frame in the Traffic Dump" class="co-seecan">⊞</a>', html: coRelTs(e.ts) },
+    return { cls: e.emcy ? 'emcy-row' : '', cells: [
+      { cls: 'co-ts', html: coRelTs(e.ts) },
       { cls: 'co-id', html: coH(e.id, 3) },
       { cls: 'co-node', html: e.node || '-' },
       { cls: `co-type ${CO_TYPE_CLS[e.kind] || ''}`, html: e.type },

@@ -11,7 +11,7 @@
 //
 // INTEGRATION POINTS - the only changes required in the main files:
 //   sloppycan.js  ingestFrame(), after the chademo hook:
-//     if (window.xcpIngestFrame) xcpIngestFrame(frame);
+//     if (window.xcpIngestFrame) xcpIngestFrame(frame, dumpSeq);
 //   sloppycan.js  clearFrames(), at end:  if (window.xcpClear) xcpClear();
 //   sloppycan.js  disconnectSerial():     if (window.xcpStop) xcpStop();
 //   sloppycan.js  startup:  window.xcpScheduleSave = scheduleSave;
@@ -254,13 +254,13 @@ function xcpDecodeRes(data, cmd) {
 }
 
 // ── Ingest hook ───────────────────────────────────────────────────────────────
-function xcpIngestFrame(frame) {
+function xcpIngestFrame(frame, dumpSeq) {
   if (frame.isRtr || !!frame.isExt !== !!xcpCfg.isExt) return;     // CAN type must match config
   const data = frame.data; const ts = Date.now();
   if (frame.id === xcpCfg.cro) {                     // observed command (passive master)
     xcpLastCmd = { pid: data[0], data: Array.from(data), ts };
     const dec = xcpDecodeCmd(data);
-    xcpTab.pushLog({ ts, dir: 'cro', id: frame.id, data: Array.from(data), cls: '', type: dec.name, summary: dec.summary });
+    xcpTab.pushLog({ dumpSeq, ts, dir: 'cro', id: frame.id, data: Array.from(data), cls: '', type: dec.name, summary: dec.summary });
     return;
   }
   if (frame.id !== xcpCfg.dto) return;
@@ -270,7 +270,7 @@ function xcpIngestFrame(frame) {
   const awaiting = xcpPending?.timer ? xcpPending : null;
   const ctxCmd = awaiting ? awaiting.pid : (xcpLastCmd ? xcpLastCmd.pid : null);
   if (pid === 0xFF && ctxCmd === 0xFF && data.length < 8) {
-    xcpTab.pushLog({ ts, dir: 'dto', id: frame.id, data: Array.from(data), cls: 'err', type: 'RES', summary: 'Short CONNECT response' });
+    xcpTab.pushLog({ dumpSeq, ts, dir: 'dto', id: frame.id, data: Array.from(data), cls: 'err', type: 'RES', summary: 'Short CONNECT response' });
     return;
   }
   const dec = xcpDecodeDto(data, ctxCmd);
@@ -281,7 +281,7 @@ function xcpIngestFrame(frame) {
     if (awaiting.onResp) awaiting.onResp(pid === 0xFF, dec, Array.from(data));
     xcpUpdateButtons();
   }
-  xcpTab.pushLog({ ts, dir: 'dto', id: frame.id, data: Array.from(data),
+  xcpTab.pushLog({ dumpSeq, ts, dir: 'dto', id: frame.id, data: Array.from(data),
     cls: dec.cls, type: dec.type === 'res' ? 'RES' : dec.type === 'err' ? 'ERR' : dec.type === 'daq' ? 'DAQ' : dec.type.toUpperCase(),
     summary: dec.summary, isDaq: dec.type === 'daq' });
 }
@@ -305,7 +305,8 @@ async function xcpSend(bytes, label, opts = {}) {
   const pending = { pid: bytes[0], label, onResp: opts.onResp };
   xcpPending = pending;
   xcpUpdateButtons();
-  const ok = await window.fuzzTxFrame(xcpCfg.cro, xcpCfg.isExt, bytes.length, bytes);
+  const capture = {}, cro = xcpCfg.cro;
+  const ok = await window.fuzzTxFrame(cro, xcpCfg.isExt, bytes.length, bytes, capture);
   if (xcpPending !== pending) return;
   if (!ok) {
     xcpPending = null;
@@ -314,7 +315,7 @@ async function xcpSend(bytes, label, opts = {}) {
     return;
   }
   xcpLastCmd = { pid: bytes[0], data: bytes.slice(), ts: Date.now() };
-  xcpTab.pushLog({ ts: Date.now(), dir: 'cro', id: xcpCfg.cro, data: bytes.slice(), cls: '', type: XCP_CMD[bytes[0]] || 'CMD', summary: xcpDecodeCmd(bytes).summary });
+  xcpTab.pushLog({ ...capture, ts: Date.now(), dir: 'cro', id: cro, data: bytes.slice(), cls: '', type: XCP_CMD[bytes[0]] || 'CMD', summary: xcpDecodeCmd(bytes).summary });
   pending.timer = setTimeout(() => {
     if (xcpPending !== pending) return;
     xcpPending = null;
@@ -567,6 +568,7 @@ function xcpOnShow() {
 
 // ── Stacked log tab (render loop + frame-log table via the shared factory) ─────
 const xcpTab = window.makeStackedLogTab({
+  trafficLinkClass: 'xc-seecan',
   wrapId: 'xcpWrap', logElId: 'xcp-log',
   readoutElId: 'xcp-readout', txHintElId: 'xcp-tx-hint',
   tableClass: 'xcp-tbl',
@@ -579,8 +581,8 @@ const xcpTab = window.makeStackedLogTab({
   row: (e) => {
     const dirLbl = e.dir === 'cro' ? '▲ CRO' : '▼ DTO';
     const cnt = e.count && e.count > 1 ? ` <span style="color:var(--text3)">×${e.count}</span>` : '';
-    return { data: { seecanTs: e.ts }, cells: [
-      { cls: 'xc-ts', lead: '<a href="#" data-seecan="" title="See this frame in the Traffic Dump" class="xc-seecan">⊞</a>', html: xcpRelTs(e.ts) },
+    return { cells: [
+      { cls: 'xc-ts', html: xcpRelTs(e.ts) },
       { cls: `xc-dir ${e.dir}`, html: dirLbl },
       { cls: 'xc-id', html: xcpH(e.id, e.id > 0x7FF ? 8 : 3) },
       { cls: `xc-type ${e.cls}`, html: e.type },

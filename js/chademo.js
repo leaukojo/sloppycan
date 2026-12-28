@@ -9,7 +9,7 @@
 //
 // INTEGRATION POINTS - the only changes required in the main files:
 //   sloppycan.js  ingestFrame(), after the j1939 hook:
-//     if (window.chademoIngestFrame) chademoIngestFrame(frame);
+//     if (window.chademoIngestFrame) chademoIngestFrame(frame, dumpSeq);
 //   sloppycan.js  clearFrames(), at end:
 //     if (window.chademoClear) chademoClear();
 //   sloppycan.js  startup: window.ingestFrame = ingestFrame;   (used by the demo loop)
@@ -179,7 +179,7 @@ function chademoValueStr(id, data) {
 }
 
 // ── Ingest hook ───────────────────────────────────────────────────────────────
-function chademoIngestFrame(frame) {
+function chademoIngestFrame(frame, dumpSeq) {
   if (frame.isExt) return;             // CHAdeMO is 11-bit standard frames
   if (!chademoKnown(frame.id)) return; // only the CHAdeMO ID set
   const data = frame.data;
@@ -209,7 +209,7 @@ function chademoIngestFrame(frame) {
       break;
   }
 
-  chademoTab.pushLog({ id: frame.id, data, ts, val: chademoValueStr(frame.id, data) });
+  chademoTab.pushLog({ dumpSeq, id: frame.id, data, ts, val: chademoValueStr(frame.id, data) });
 }
 
 function chademoClear() {
@@ -360,6 +360,7 @@ function chademoDemoPauseToggle() {
 // ── Stacked log tab (render loop + frame-log table via the shared factory) ─────
 // Passive monitor: render-loop + log table only (no TX, so no ready/hint/readout helpers).
 const chademoTab = window.makeStackedLogTab({
+  trafficLinkClass: 'cm-seecan',
   wrapId: 'chademoWrap', logElId: 'chademo-log',
   tableClass: 'chademo-tbl', logMax: CHADEMO_LOG_MAX,
   theadHtml: '<tr><th>Time</th><th>ID</th><th>Message</th><th>Bytes</th><th>Decoded</th></tr>',
@@ -368,8 +369,8 @@ const chademoTab = window.makeStackedLogTab({
   row: (e) => {
     const m = CHADEMO_MSGS[e.id];
     const raw = Array.from(e.data).map(b => b.toString(16).toUpperCase().padStart(2, '0')).join(' ');
-    return { data: { seecanTs: e.ts }, cells: [
-      { cls: 'cm-ts', lead: '<a href="#" data-seecan="" title="See this frame in the Traffic Dump" class="cm-seecan">⊞</a>', html: cmRelTs(e.ts) },
+    return { cells: [
+      { cls: 'cm-ts', html: cmRelTs(e.ts) },
       { cls: 'cm-id', html: cmH(e.id) },
       { cls: 'cm-name', html: m ? m.name : '-' },
       { cls: 'cm-raw', html: raw },

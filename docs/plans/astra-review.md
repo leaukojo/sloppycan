@@ -459,3 +459,39 @@ passed with unchanged goldens using the same local loopback runner.
 **Next** — Trace timestamps from ingestion to coalesced XCP, CANopen,
 CHAdeMO and DroneCAN rows. Check identical timestamps, a clock correction
 and synthetic timeout rows before extending exact frame links to those logs.
+
+## Stacked protocol log correlation after `96c4ddd`
+
+With a fixed clock, the links in all four real tables could select the first
+unrelated frame with that timestamp. A one-minute clock rollback also froze
+the display until wall time caught up. Ten checks failed on the original
+code. Synthetic RX and mocked gs_usb writes reproduced the failures.
+
+- **RX and merged rows** — Pass the capture sequence into each decoder
+  before nested ingestion can change the newest frame. The log's own row
+  key stays stable as DAQ and PDO rows adopt their latest sample's sequence.
+  DroneCAN links a reassembled transfer to its completing frame. Use a
+  monotonic clock for render throttling and start a new row when sample
+  time goes backwards.
+- **Active sends** — XCP and CANopen receive the recorded sequence per
+  successful send. An XCP timeout has no frame and now has no jump link.
+  A stalled CANopen NMT or SYNC write previously added a log row, and NMT
+  changed the node map. Report the failure without inventing a command or
+  state change. A successful NMT write still shows an unconfirmed estimate.
+- **Coverage** — Click actual links for sequence zero, simultaneous traffic,
+  a three-frame transfer, merged samples, clock rollback, active commands
+  and filtered or evicted frames. The real XCP table replaces the previous
+  timestamp-only test row. No live devices or tunnels were used.
+  Syntax and static checks, six relay tests, the focused regressions and the
+  full Chromium suite passed with unchanged goldens on the loopback runner.
+
+**Next priority — OBD probe and Quick Watch lifecycle.** In a separate
+Chromium check with `obdBusReady` and `obdRequest` stubbed, start a Supported
+PIDs probe and pump once. After `disconnectSerial()`, blocks 20, 40 and 60
+(hex) remained queued and the interval was active. Restoring mock readiness
+and pumping again requested 01 20 without a new start. No frame was sent.
+Check disconnect, protocol and workspace changes, Clear, manual preemption
+and delayed replies together. This can carry active work across sessions,
+so it takes priority over two other gaps — scheduler first-send overlap
+when write latency exceeds the period, and Stop/restart during a held
+fuzzer burst. Those two timing cases still need reproduction.

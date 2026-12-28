@@ -730,11 +730,14 @@ window.withTxLock = (fn) => {
   return run;
 };
 
-window.fuzzTxFrame = (id, isExt, dlc, bytes) => window.withTxLock(async () => {
+// Active protocol logs can request the exact recorded sequence without changing
+// the boolean result used by the fuzzer. Each send owns its own output object.
+window.fuzzTxFrame = (id, isExt, dlc, bytes, capture) => window.withTxLock(async () => {
   if (!window.txReady()) return false;
   try {
     const mirror = { id, isExt, isRtr: false, dlc, data: [...bytes] };
-    await sendAndRecordTx(mirror);
+    const seq = await sendAndRecordTx(mirror);
+    if (capture) capture.dumpSeq = seq;
     if (window.ramnIngestFrame) ramnIngestFrame(mirror);
     if (window.carlitoUplinkIngestFrame) carlitoUplinkIngestFrame(mirror);
     return true;
@@ -760,17 +763,18 @@ window.canParseIntAuto = (str) => {
   return Number.isFinite(v) ? v >>> 0 : NaN;
 };
 
-// Shared "stacked log tab" factory used by the chademo / xcp / canopen modules. Each of those
+// Shared "stacked log tab" factory used by the chademo / xcp / canopen / dronecan modules. Each of those
 // tabs is a top panel (session/nodes) stacked over a scrolling frame-log table, driven by an
 // identical rAF render loop with dirty/visibility gating + ~15 fps throttle, and an identical
 // log ring (append + cap + optional same-id coalesce) + table builder (empty-state, near-bottom
 // scroll-follow). This owns all of that; the module supplies only its decode/session/TX specifics.
 //
-// cfg: { wrapId, logElId, tableClass, theadHtml, emptyHtml, row(e), renderTop(),
+// cfg: { wrapId, logElId, trafficLinkClass, tableClass, theadHtml, emptyHtml, row(e), renderTop(),
 //        onTick?, coalesce?(prev,e), renderMs=67, logMax=600, readoutElId?, txHintElId? }
 // row(e) returns a renderKeyedRows row spec ({ cls?, cells: [...] }); rows are keyed by entry.
 // returns: { markDirty, pushLog, clearLog, render, ready, showTxHint, readout }
 window.makeStackedLogTab = function (cfg) {
+  const trafficLink = `<a href="#" data-seecan="" title="See this frame in the Traffic Dump" class="${cfg.trafficLinkClass}">⊞</a>`;
   const renderMs = cfg.renderMs || 67;     // ~15 fps cap on the render
   const logMax   = cfg.logMax   || 600;
   let log = [];
@@ -783,8 +787,8 @@ window.makeStackedLogTab = function (cfg) {
   // fast DAQ/PDO burst updates one row + a ×N badge instead of flooding the DOM).
   function pushLog(e) {
     const prev = log[log.length - 1];
-    if (prev && cfg.coalesce && cfg.coalesce(prev, e)) {
-      prev.ts = e.ts; prev.data = e.data; prev.summary = e.summary;
+    if (prev && cfg.coalesce && e.ts >= prev.ts && cfg.coalesce(prev, e)) {
+      prev.ts = e.ts; prev.dumpSeq = e.dumpSeq; prev.data = e.data; prev.summary = e.summary;
       prev.count = (prev.count || 1) + 1; dirty = true; return;
     }
     e.seq = ++seq;
@@ -801,7 +805,16 @@ window.makeStackedLogTab = function (cfg) {
     const el = document.getElementById(cfg.logElId);
     if (!el) return;
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-    renderKeyedTable(el, cfg, log, e => e.seq, cfg.row);
+    renderKeyedTable(el, cfg, log, e => e.seq, e => {
+      const row = cfg.row(e);
+      // Keep the anchor stable when a DAQ/PDO sample replaces its predecessor.
+      // Synthetic events (e.g. a timeout) have no corresponding capture.
+      if (e.dumpSeq != null) {
+        row.data = { seecanSeq: e.dumpSeq };
+        row.cells[0].lead = trafficLink;
+      }
+      return row;
+    });
     if (log.length && nearBottom) el.scrollTop = el.scrollHeight;
   }
 
@@ -813,7 +826,7 @@ window.makeStackedLogTab = function (cfg) {
     if (!dirty) return;
     // Throttle the full-table rebuild; don't clear dirty while throttled so the next RAF still
     // renders once the window elapses.
-    const now = Date.now();
+    const now = performance.now();
     if (now - lastRender < renderMs) return;
     lastRender = now;
     dirty = false;
@@ -822,7 +835,7 @@ window.makeStackedLogTab = function (cfg) {
   }
 
   function loop() {
-    const now = Date.now();
+    const now = performance.now();
     if (now - lastTick >= 1000) { dirty = true; lastTick = now; }   // tick relative timestamps
     render();
     requestAnimationFrame(loop);
@@ -1537,6 +1550,7 @@ function ingestFrameBody(frame, opts) {
   const fwd = !!(opts && opts.fwd);   // forwarded onto the bus (Carlito gateway) → counts as RX+TX, shows once as "FW"
 
   // Always append to dump log (ring buffer - O(1), no GC pressure)
+  const dumpSeq = dumpLog.pushed; // save before hooks can ingest another frame
   dumpLog.push({ ts: now, isTx: false, isFwd: fwd, id: frame.id, isExt: frame.isExt, isRtr: frame.isRtr, dlc: frame.dlc, data: frame.data.slice() });
   // Here, not with the module hooks below: one of them can answer synchronously (j1939ServeRequest →
   // canForward), and scripts must see the request before its answer, as the dump does.
@@ -1580,10 +1594,10 @@ function ingestFrameBody(frame, opts) {
   // Pass every received frame to the ISO-TP engine (no-op unless a request is pending)
   isotpIngestFrame(frame);
   if (window.j1939IngestFrame) j1939IngestFrame(frame); // ← J1939 hook
-  if (window.chademoIngestFrame) chademoIngestFrame(frame); // ← CHAdeMO hook
-  if (window.xcpIngestFrame) xcpIngestFrame(frame); // ← XCP hook
-  if (window.canopenIngestFrame) canopenIngestFrame(frame); // ← CANopen hook
-  if (window.dronecanIngestFrame) dronecanIngestFrame(frame); // ← DroneCAN hook
+  if (window.chademoIngestFrame) chademoIngestFrame(frame, dumpSeq); // ← CHAdeMO hook
+  if (window.xcpIngestFrame) xcpIngestFrame(frame, dumpSeq); // ← XCP hook
+  if (window.canopenIngestFrame) canopenIngestFrame(frame, dumpSeq); // ← CANopen hook
+  if (window.dronecanIngestFrame) dronecanIngestFrame(frame, dumpSeq); // ← DroneCAN hook
   if (window.graphIngestFrame) graphIngestFrame(frame); // ← Graph hook
   if (window.ramnIngestFrame) ramnIngestFrame(frame); // ← RAMN dashboard hook
   if (window.carlitoUplinkIngestFrame) carlitoUplinkIngestFrame(frame); // ← Carlito uplink decoders
@@ -3755,18 +3769,14 @@ window.renderKeyedRows  = renderKeyedRows;
 window.renderKeyedTable = renderKeyedTable;
 
 // ISO-TP buttons gain data-seecan-seq once the first frame is recorded.
-// Stacked logs keep the timestamp on the row so merging frames preserves the link node.
+// Stacked logs keep the capture sequence on the row so merging frames preserves the link node.
 document.addEventListener('click', e => {
   const a = e.target.closest && e.target.closest('[data-seecan]');
   if (!a) return;
   e.preventDefault();
   if (a.disabled) return;
-  if (a.dataset.seecanSeq !== undefined) {
-    jumpToDumpEntry(+a.dataset.seecanSeq);
-    return;
-  }
-  const row = a.closest('[data-seecan-ts]');
-  isotpSeeCanTraffic(+(a.dataset.seecan || (row && row.dataset.seecanTs)));
+  const target = a.closest('[data-seecan-seq]');
+  if (target) jumpToDumpEntry(+target.dataset.seecanSeq);
 });
 
 function isotpTs() {
@@ -3978,16 +3988,6 @@ function isotpProtoSwitchWarn() {
     `<button onclick="clearIsotpLog()" style="background:var(--amber);border:none;color:#000;border-radius:0;padding:3px 9px;font-size:var(--fs-s);cursor:pointer;font-family:var(--sans);white-space:nowrap">Clear</button>` +
     `<button onclick="this.closest('.isotp-proto-warn').remove()" style="background:transparent;border:1px solid var(--amber);color:var(--amber);border-radius:0;padding:3px 7px;font-size:var(--fs-s);cursor:pointer;font-family:var(--sans)">✕</button>`;
   log.insertBefore(el, log.firstChild);
-}
-
-// Stacked protocol logs provide timestamps. Keep their existing nearest
-// following frame lookup, then navigate in the same filtered space as ISO-TP.
-function isotpSeeCanTraffic(targetTs) {
-  const n = dumpLog.size;
-  if (!n || targetTs < dumpLog.get(0).ts) return jumpToDumpEntry(-1);
-  let lo = 0, hi = n;
-  while (lo < hi) { const mid = (lo + hi) >> 1; if (dumpLog.get(mid).ts < targetTs) lo = mid + 1; else hi = mid; }
-  jumpToDumpEntry(dumpLog.get(Math.min(lo, n - 1)).seq);
 }
 
 function jumpToDumpEntry(seq) {

@@ -8,7 +8,7 @@
 //
 // INTEGRATION POINTS - the only changes required in the main files:
 //   sloppycan.js  ingestFrame(), after the canopen hook:
-//     if (window.dronecanIngestFrame) dronecanIngestFrame(frame);
+//     if (window.dronecanIngestFrame) dronecanIngestFrame(frame, dumpSeq);
 //   sloppycan.js  clearFrames(), at end:  if (window.dronecanClear) dronecanClear();
 //   sloppycan.js  disconnectSerial():     if (window.dronecanStop) window.dronecanStop();
 //   sloppycan.js  startup:  window.dronecanScheduleSave = scheduleSave;
@@ -88,7 +88,7 @@ function dcShown() {
 // Whether a reply may go on the wire: a DroneCAN bus, and the tab's Transmit switch on.
 function dcMayAnswer() { return dcCfg.txEnabled && dcPresent(); }
 
-function dronecanIngestFrame(frame) {
+function dronecanIngestFrame(frame, dumpSeq) {
   if (!frame || !frame.isExt || frame.isRtr) return;
   // Not a DroneCAN bus and nobody looking: nothing to reassemble for. A NodeStatus still goes
   // through, so the node that made the bus present is on the roster from its first heartbeat.
@@ -101,14 +101,14 @@ function dronecanIngestFrame(frame) {
   // dcNodes: a node that answers a question has not thereby published a heartbeat, and letting a
   // GetNodeInfo response refresh the roster's "last seen" would hide exactly the case the roster
   // exists to show. It goes to the service layer and to the log, and nowhere else.
-  if (done.kind === 'svc') { dcSvcIngest(done, frame.id, now); return; }
+  if (done.kind === 'svc') { dcSvcIngest(done, frame.id, now, dumpSeq); return; }
   // Only an Allocation is ever sent anonymously here, and its two surviving type-id bits plus a
   // single-frame length (the node_id byte and 1-6 unique-id bytes) are all an anonymous id can be
   // checked against. That still passes about a quarter of SA-0x00 J1939 traffic, hence dcPresent.
   if (done.kind === 'anon') {
     if (done.msgTypeIdLow !== (DC_ALLOC.id & 3) || done.error ||
         done.payload.length < 2 || done.payload.length > 1 + DC_UID_CHUNK || !dcShown()) return;
-    dcAnonIngest(done, frame.id, now);
+    dcAnonIngest(done, frame.id, now, dumpSeq);
     return;
   }
 
@@ -134,7 +134,7 @@ function dronecanIngestFrame(frame) {
   if (vals && m && m.id === 1 && dcPresent()) dcAllocateeHeard(vals);
 
   dcTab.pushLog({
-    ts: now,
+    dumpSeq, ts: now,
     id: frame.id >>> 0,
     node: done.srcNode,
     dtid: done.dataTypeId,
@@ -327,7 +327,7 @@ const dcNodeInfo = new Map();     // node id -> the decoded GetNodeInfo response
 const dcNodeParamsSeen = new Map(); // node id -> [{ name, value, min, max, def }]
 let dcSvcNote = '';               // one line of "what just happened", for the pane
 
-function dcSvcIngest(done, id, now) {
+function dcSvcIngest(done, id, now, dumpSeq) {
   const svc = DC_SVCS[done.svcTypeId];
   const key = `${done.svcTypeId}:${done.srcNode}:${done.tid}`;
   let summary = '', name = svc ? svc.short : ('service ' + done.svcTypeId);
@@ -356,7 +356,7 @@ function dcSvcIngest(done, id, now) {
   }
 
   dcTab.pushLog({
-    ts: now, id: id >>> 0,
+    dumpSeq, ts: now, id: id >>> 0,
     node: done.srcNode,
     dtid: done.svcTypeId,
     name: name + ' →' + done.destNode,
@@ -537,12 +537,12 @@ function dcAllocReply(nodeId, uid) {
   })));
 }
 
-function dcAnonIngest(done, id, now) {
+function dcAnonIngest(done, id, now, dumpSeq) {
   let summary = '', v = null;
   try { v = dcDecode(DC_ALLOC, done.payload); summary = dcSummary(DC_ALLOC, v); } catch (e) { summary = 'decode failed'; }
 
   dcTab.pushLog({
-    ts: now, id: id >>> 0, node: 0, dtid: DC_ALLOC.id,
+    dumpSeq, ts: now, id: id >>> 0, node: 0, dtid: DC_ALLOC.id,
     name: 'Allocation (anonymous)', known: true,
     frames: done.frames, bad: !!done.error, crcOk: done.crcOk,
     data: done.payload, summary, escIndex: null,
@@ -1111,6 +1111,7 @@ function dcRenderTop() {
 // ── Stacked log tab (render loop + transfer-log table via the shared factory) ──
 // One row per REASSEMBLED transfer, not per CAN frame - the frame count is a column.
 dcTab = window.makeStackedLogTab({
+  trafficLinkClass: 'dc-seecan',
   wrapId: 'dronecanWrap', logElId: 'dc-log',
   tableClass: 'dc-tbl', logMax: DC_LOG_MAX,
   theadHtml: '<tr><th>Time</th><th>CAN ID</th><th>Node</th><th>Message</th><th>Frm</th><th>CRC</th><th>Payload</th><th>Decoded</th></tr>',
@@ -1121,8 +1122,8 @@ dcTab = window.makeStackedLogTab({
     const crc = e.crcOk === null ? '<span class="dc-chip off">n/a</span>'
       : e.crcOk ? '<span class="dc-chip ok">ok</span>' : '<span class="dc-chip warn">FAIL</span>';
     const raw = e.data.length ? dcHexBytes(e.data.slice(0, 14)) + (e.data.length > 14 ? '…' : '') : '-';
-    return { cls: e.bad ? 'dc-bad' : '', data: { seecanTs: e.ts }, cells: [
-      { cls: 'dc-ts', lead: '<a href="#" data-seecan="" title="See this frame in the Traffic Dump" class="dc-seecan">⊞</a>', html: dcRelTs(e.ts) },
+    return { cls: e.bad ? 'dc-bad' : '', cells: [
+      { cls: 'dc-ts', html: dcRelTs(e.ts) },
       { cls: 'dc-id', html: dcH(e.id, 8) },
       { cls: 'dc-node', html: e.node },
       { cls: 'dc-msg', html: dcEscHtml(e.name) },

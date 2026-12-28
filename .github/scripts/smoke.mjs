@@ -1080,6 +1080,96 @@ for (const f of await runGolden(browser, url('index.html'), { update: UPDATE_GOL
 where = 'golden frames (carlito-bridge.html)';
 if (!UPDATE_GOLDEN) for (const f of await runGoldenPackers(browser, url('carlito-bridge.html'))) fail(where, f);
 
+// Stacked log links must follow the captured frame, including the latest merged
+// sample and the frame completing a transfer. Use only synthetic RX and mock USB.
+where = 'stacked log capture links';
+await load('index.html');
+for (const issue of await page.evaluate(async () => {
+  const issues = [], el = id => document.getElementById(id);
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const rx = (id, data, isExt = false) => {
+    ingestFrame({ id, data, isExt, isRtr: false, dlc: data.length });
+    return dumpLog.get(dumpLog.size - 1);
+  };
+  const check = (selector, entry, label) => {
+    const a = document.querySelector(selector);
+    if (!a) { issues.push('missing link: ' + label); return; }
+    for (const tr of dumpRowEls.values()) tr.classList.remove('settings-flash');
+    a.click();
+    if (!dumpViewActive || !dumpRowEls.get(entry)?.classList.contains('settings-flash'))
+      issues.push('wrong frame: ' + label);
+  };
+  applySettings(defaultWorkspaceData());
+  clearFrames();
+  switchViewTab('dronecan');
+  const now = Date.now;
+  const fixed = now();
+  Date.now = () => fixed;
+  const first = rx(0x101, [1]);
+  const cm = rx(0x102, [2, 3, 4, 5, 6, 7, 8, 9]);
+  rx(0x553, [1, 20]);
+  const daq = rx(0x553, [1, 21]);
+  rx(0x181, [1]);
+  const pdo = rx(0x181, [2]);
+  let end;
+  for (const f of dcTransfer(DC_MSGS[1034], 14, Array(14).fill(0), 5)) end = rx(f.id, f.data, true);
+  Date.now = now;
+  await wait(150);
+  check('#dc-log tbody tr:last-child a', end, 'DroneCAN final fragment');
+  switchViewTab('chademo');
+  await wait(150);
+  check('#chademo-log tbody tr:first-child a', first, 'sequence zero');
+  switchViewTab('chademo');
+  check('#chademo-log tbody tr:last-child a', cm, 'CHAdeMO');
+  switchViewTab('canopen');
+  await wait(150);
+  if (!el('co-log').textContent.includes('×2')) issues.push('PDO did not merge');
+  check('#co-log tbody tr:last-child a', pdo, 'merged PDO');
+  switchViewTab('xcp');
+  await wait(150);
+  if (!el('xcp-log').textContent.includes('×2')) issues.push('DAQ did not merge');
+  check('#xcp-log tbody tr:last-child a', daq, 'merged DAQ');
+  switchViewTab('xcp');
+  Date.now = () => fixed - 60000;
+  const earlier = rx(0x553, [1, 22]);
+  await wait(150);
+  Date.now = now;
+  if (el('xcp-log').querySelectorAll('tbody tr').length !== 2)
+    issues.push('clock rollback froze rendering or merged across the clock change');
+  check('#xcp-log tbody tr:last-child a', earlier, 'clock rollback');
+
+  clearFrames();
+  switchViewTab('xcp');
+  connMode = 'gsusb'; busIsOpen = true;
+  usbSerDev = { transferOut: async () => ({ status: 'ok' }) };
+  Date.now = () => fixed;
+  rx(1, [1]);
+  await xcpSend([255, 0], 'CONNECT');
+  const command = dumpLog.get(1);
+  Date.now = now;
+  await wait(1150);
+  const timeout = el('xcp-log').querySelector('tbody tr:last-child');
+  if (!timeout?.textContent.includes('TIMEOUT') || timeout.querySelector('a')) issues.push('timeout links to traffic');
+  check('#xcp-log tbody tr:first-child a', command, 'active XCP');
+  switchViewTab('canopen');
+  coSessionConfirmed = true;
+  usbSerDev.transferOut = async () => ({ status: 'stall' });
+  await coNmt(1, 7);
+  await coSync();
+  await wait(150);
+  if (coNodes.has(7) || /SYNC sent/.test(el('co-readout').textContent) || /NMT|SYNC/.test(el('co-log').textContent))
+    issues.push('failed NMT/SYNC reported as sent');
+  usbSerDev.transferOut = async () => ({ status: 'ok' });
+  Date.now = () => fixed;
+  await coSync();
+  Date.now = now;
+  const sync = dumpLog.get(dumpLog.size - 1);
+  await wait(150);
+  check('#co-log tbody tr:last-child a', sync, 'active CANopen');
+  usbSerDev = null; busIsOpen = false;
+  return issues;
+})) fail(where, issue);
+
 // Click the real ISO-TP link with a held write and unrelated traffic in the same millisecond.
 where = 'See CAN Traffic';
 await load('index.html');
@@ -1158,18 +1248,18 @@ for (const issue of await page.evaluate(async () => {
   clearIsotpLog();
   switchViewTab('xcp');
   clearFrames();
-  const row = document.createElement('div');
-  row.innerHTML = '<a data-seecan="" href="#">jump</a>';
-  el('xcp-log').appendChild(row);
-  for (let i = 0; i < 100; i++) push(i < 50 ? 1 : 2, 100 + i);
-  el('filterIds').value = '2';
+  for (let i = 0; i < 50; i++) push(1, 100 + i);
+  ingestFrame({ id: 0x553, isExt: false, isRtr: false, dlc: 2, data: [1, 42] });
+  for (let i = 0; i < 49; i++) push(2, Date.now());
+  el('filterIds').value = '553,2';
   onFilterChange();
-  row.dataset.seecanTs = '150';
-  row.firstChild.click();
+  await new Promise(resolve => setTimeout(resolve, 150));
+  const stacked = el('xcp-log').querySelector('tbody a');
+  stacked.click();
   check(dumpLog.get(50), 'stacked log under filter');
   switchViewTab('xcp');
-  row.dataset.seecanTs = '99';
-  row.firstChild.click();
+  setBufferSize(49);
+  stacked.click();
   if (dumpViewActive) issues.push('expired stacked log jumped to first retained row');
   usbSerDev = null; busIsOpen = false;
   return issues;
