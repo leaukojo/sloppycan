@@ -228,15 +228,25 @@ function dtcLink(label,qs){ return `<a href="explainers/dtc.html?${qs}" target="
 function dtcHexQ(arr){ return arr.map(b=>b.toString(16).toUpperCase().padStart(2,'0')).join('+'); }
 function udsMemAddr(bytes,o){ const alfi=bytes[o],sa=(alfi>>4)&0xF,aa=alfi&0xF; let addr=0,size=0; for(let i=0;i<aa;i++)addr=(addr<<8)|(bytes[o+1+i]||0); for(let i=0;i<sa;i++)size=(size<<8)|(bytes[o+1+aa+i]||0); return {addr,size,consumed:1+aa+sa,adBytes:aa}; }
 
+// Services whose decoders require a second byte. Periodic data (2A)
+// and TesterPresent (3E) have separate response layouts.
+const UDS_NEEDS_PARAMETER = new Set([0x10,0x11,0x19,0x27,0x28,0x2C,0x85,0x87]);
+
 function udsDecode(bytes){
   if(!bytes||!bytes.length)return null;
   // OBD-II modes 0x01–0x0A (req) and 0x41–0x4A (resp) - check before UDS
   const m=bytes[0];
   if((m>=0x01&&m<=0x0A)||(m>=0x41&&m<=0x4A)){const o=obdDecode(bytes);if(o)return o;}
   if(m===0x7F)return udsDecodeNeg(bytes);
-  const sid=m-0x40;
-  if((m&0x40)&&UDS_SVC[sid])return udsDecodeRsp(bytes,sid);
-  return udsDecodeReq(bytes,m);
+  const positive=!!((m&0x40)&&UDS_SVC[m-0x40]);
+  const sid=positive?m-0x40:m;
+  if(bytes.length===1 && (UDS_NEEDS_PARAMETER.has(sid) || (!positive && (sid===0x2A || sid===0x3E)))){
+    const service=UDS_SVC[sid];
+    return {type:positive?'positive':'request',
+      summary:`${positive?'PositiveResponse · ':''}${service} · malformed (truncated)`,
+      rows:[{k:'Service',v:`${udsH(sid)}  ${service}`},{k:'Error',v:'Missing service parameter'},{k:'Raw',v:udsH(m)}]};
+  }
+  return positive?udsDecodeRsp(bytes,sid):udsDecodeReq(bytes,sid);
 }
 
 function udsDecodeNeg(bytes){

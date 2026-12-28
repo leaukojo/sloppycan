@@ -610,3 +610,22 @@ subfunction. Reproduce with the decoder alone, then check truncated
 positive responses and other subfunction services. Keep malformed data
 visible without leaving pending transport state. The flow-control tests
 use a two-byte request to isolate transport behavior.
+
+## One-byte UDS rendering after `27c080a`
+
+A local sweep of all 256 one-byte payloads reproduced 18 exceptions,
+including `11` and `51`. Ten request and eight positive-response decoders
+tried to format a missing parameter as hex. Flag these cases before
+service-specific decoding. Keep the service, direction and raw byte in
+the log without inventing a parameter or changing the transport.
+
+The same sweep now completes. Focused loopback Chromium checks covered
+all 18 diagnostics, intact reset messages, a valid one-byte `54`, and a
+mocked `11` / `51` conversation with both warnings visible and no pending
+entry or timer. The adjacent ISO-TP flow-control regression, JavaScript
+syntax and static checks passed. No live testing or full suite rerun in
+this bounded checkpoint.
+
+**Next** — Longer truncated records still need a separate review for
+misleading decoded values, especially short address and size fields in
+`udsMemAddr`. This checkpoint covers the one-byte exceptions only.

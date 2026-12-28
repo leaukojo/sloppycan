@@ -1170,6 +1170,32 @@ for (const issue of await page.evaluate(async () => {
   return issues;
 })) fail(where, issue);
 
+// Truncated UDS requests and replies must remain visible in the conversation.
+where = 'UDS missing service parameter';
+await load('index.html');
+for (const issue of await page.evaluate(async () => {
+  const issues = [];
+  isotpSetProtoMode('uds');
+  for (let sid = 0; sid < 256; sid++) udsDecode([sid]);
+  for (const sid of [0x10,0x11,0x19,0x27,0x28,0x2A,0x2C,0x3E,0x85,0x87,0x50,0x51,0x59,0x67,0x68,0x6C,0xC5,0xC7]) {
+    const result = udsDecode([sid]);
+    if (!result.summary.includes('truncated') || !result.rows.some(r => r.k === 'Raw' && r.v === udsH(sid)))
+      issues.push('missing malformed diagnostic for ' + udsH(sid));
+  }
+  if (!udsDecode([0x11, 1]).rows.some(r => r.k === 'Reset type') ||
+      udsDecode([0x51, 1]).type !== 'positive' || udsDecode([0x54]).summary.includes('truncated'))
+    issues.push('valid UDS payload changed');
+  window.fuzzBusReady = () => true;
+  isotpTxCan = async () => 0;
+  document.getElementById('isotpInput').value = '11';
+  await isotpSend();
+  const row = isotpPendingEl;
+  isotpIngestFrame({ id:isotpCfg().rxId, isExt:false, data:[1, 0x51] });
+  if (isotpPendingEl || isotpTimer || (row.textContent.match(/truncated/g) || []).length !== 2)
+    issues.push('truncated UDS conversation did not finish');
+  return issues;
+})) fail(where, issue);
+
 // Exercise one ISO-TP transaction across held writes and separation delays.
 where = 'ISO-TP flow control';
 await load('index.html');
