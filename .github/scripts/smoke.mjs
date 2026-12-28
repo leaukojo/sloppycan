@@ -487,6 +487,87 @@ for (const issue of await page.evaluate(async () => {
   return issues;
 })) fail(where, issue);
 
+// Real tab controls, Demo only. Hold sends across Clear and inject competing replies.
+where = 'XCP and CANopen transactions';
+await load('index.html');
+for (const issue of await page.evaluate(async () => {
+  const issues = [], el = id => document.getElementById(id);
+  const click = id => el(id).click();
+  const read = () => document.querySelector('[onclick="canopenSdoReadBtn()"]').click();
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const reply = data => ingestFrame({ id: 0x581, isExt: false, isRtr: false, dlc: data.length, data });
+  startDemo();
+  el('listenOnly').checked = false;
+  let confirmations = 0;
+  window.confirm = msg => { if (msg.startsWith('Active CANopen')) confirmations++; return true; };
+  click('vtab-xcp');
+  const tx = window.fuzzTxFrame;
+  const sends = [];
+  window.fuzzTxFrame = () => new Promise(resolve => sends.push(resolve));
+  click('xcpConnectBtn');
+  click('xcpConnectBtn');
+  if (sends.length !== 1) issues.push('overlapping CONNECT sends');
+  ingestFrame({ id: 0x553, isExt: false, isRtr: false, dlc: 8, data: [255, 21, 0, 8, 8, 0, 1, 1] });
+  if (!el('xcpConnectBtn').disabled) issues.push('queued CONNECT consumed a premature reply');
+  click('clearMainBtn');
+  sends.forEach(done => done(true));
+  await wait(180);
+  if (el('xcp-log').textContent.includes('CONNECT') || el('xcpWrap').classList.contains('xcp-connected'))
+    issues.push('CONNECT survived Clear');
+  window.fuzzTxFrame = tx;
+  click('xcpConnectBtn');
+  await wait(0);
+  ingestFrame({ id: 0x553, isExt: false, isRtr: false, dlc: 1, data: [255] });
+  if (!el('xcpConnectBtn').disabled) issues.push('short CONNECT response accepted');
+  await wait(100);
+  document.querySelector('[onclick="xcpGetId()"]').click();
+  await wait(300);
+  if (!el('xcp-readout').textContent.includes('sloppyCAN XCP demo')) issues.push('Demo GET_ID chain');
+
+  for (const pid of [1, 2, 2]) ingestFrame({ id: 0x553, isExt: false, isRtr: false, dlc: 2, data: [pid, 42] });
+  await wait(180);
+  const log = el('xcp-log').textContent;
+  if (!log.includes('PID 0x01') || !log.includes('PID 0x02 ×2')) issues.push('DAQ rows merged across PIDs');
+
+  click('vtab-canopen');
+  window.canopenDemoActive = () => false;
+  read();
+  reply([0x43, 0, 0x10, 1, 1, 0, 0, 0]);
+  reply([0x80, 1, 0x10, 0, 0, 0, 2, 6]);
+  reply([0x01, 1, 2, 3, 4, 5, 6, 7]);
+  reply([0x43, 0, 0x10, 0]);
+  reply([0x43, 0, 0x10, 0, 42, 0, 0, 0]);
+  if (!el('co-readout').textContent.includes('42')) issues.push('SDO consumed unrelated or short reply');
+  read();
+  reply([0x41, 0, 0x10, 0, 8, 0, 0, 0]);
+  reply([0, 1, 2, 3, 4, 5, 6, 7]);
+  reply([0x0d, 8, 0, 0, 0, 0, 0, 0]);
+  if (!el('co-readout').classList.contains('err')) issues.push('SDO accepted repeated toggle');
+  read();
+  reply([0x41, 0, 0x10, 0, 2, 0, 0, 0]);
+  reply([0x0d, 8, 0, 0, 0, 0, 0, 0]);
+  if (!el('co-readout').classList.contains('err')) issues.push('SDO accepted incomplete payload');
+  window.canopenDemoActive = () => true;
+  read();
+  await wait(0);
+  click('clearMainBtn');
+  await wait(180);
+  if (el('co-log').textContent.includes('Read resp')) issues.push('late SDO after Clear');
+  el('coSdoIndex').value = '0x1008';
+  el('coSdoRsp').value = '321';
+  el('coSdoRsp').dispatchEvent(new Event('change'));
+  read();
+  await wait(300);
+  if (!el('co-readout').textContent.includes('sloppyCAN CANopen node') ||
+      !el('co-log').textContent.includes('Upload segment')) issues.push('custom response ID segmented Demo read');
+  await disconnectSerial();
+  busIsOpen = true; // simulate reopening the Demo bus
+  el('listenOnly').checked = false;
+  read();
+  if (confirmations !== 2) issues.push('CANopen confirmation carried over to new connection');
+  return issues;
+})) fail(where, issue);
+
 // ── 3. Demo traffic, one base traffic per fresh page ─────────────────────────
 const KINDS = ['ramn', 'j1939', 'iso11783', 'nmea2000', 'dronecan', 'canopen', 'chademo'];
 for (const kind of KINDS) {

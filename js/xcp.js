@@ -255,7 +255,7 @@ function xcpDecodeRes(data, cmd) {
 
 // ── Ingest hook ───────────────────────────────────────────────────────────────
 function xcpIngestFrame(frame) {
-  if (!!frame.isExt !== !!xcpCfg.isExt) return;     // CAN type must match config
+  if (frame.isRtr || !!frame.isExt !== !!xcpCfg.isExt) return;     // CAN type must match config
   const data = frame.data; const ts = Date.now();
   if (frame.id === xcpCfg.cro) {                     // observed command (passive master)
     xcpLastCmd = { pid: data[0], data: Array.from(data), ts };
@@ -266,13 +266,19 @@ function xcpIngestFrame(frame) {
   if (frame.id !== xcpCfg.dto) return;
   const pid = data[0];
   // Pair RES/ERR with the active transaction if one is in flight, else the last seen CRO.
-  const ctxCmd = (xcpPending ? xcpPending.pid : (xcpLastCmd ? xcpLastCmd.pid : null));
+  // A queued command has reserved the buttons but is not awaiting a reply yet.
+  const awaiting = xcpPending?.timer ? xcpPending : null;
+  const ctxCmd = awaiting ? awaiting.pid : (xcpLastCmd ? xcpLastCmd.pid : null);
+  if (pid === 0xFF && ctxCmd === 0xFF && data.length < 8) {
+    xcpTab.pushLog({ ts, dir: 'dto', id: frame.id, data: Array.from(data), cls: 'err', type: 'RES', summary: 'Short CONNECT response' });
+    return;
+  }
   const dec = xcpDecodeDto(data, ctxCmd);
 
-  if (xcpPending && (pid === 0xFF || pid === 0xFE)) {
-    const p = xcpPending; xcpPending = null;
-    if (p.timer) clearTimeout(p.timer);
-    if (p.onResp) p.onResp(pid === 0xFF, dec, Array.from(data));
+  if (awaiting && (pid === 0xFF || pid === 0xFE)) {
+    xcpPending = null;
+    clearTimeout(awaiting.timer);
+    if (awaiting.onResp) awaiting.onResp(pid === 0xFF, dec, Array.from(data));
     xcpUpdateButtons();
   }
   xcpTab.pushLog({ ts, dir: 'dto', id: frame.id, data: Array.from(data),
@@ -281,12 +287,8 @@ function xcpIngestFrame(frame) {
 }
 
 function xcpClear() {
-  xcpTab.clearLog(); xcpLastCmd = null;
-  XCP.connected = false; XCP.resource = XCP.commModeBasic = XCP.maxCto = XCP.maxDto = null;
-  XCP.protoVer = XCP.transVer = XCP.sessionStatus = XCP.protection = null; XCP.byteOrder = 'le';
-  XCP.mta = null;
-  xcpStopDemoDaq();
-  xcpTab.markDirty();
+  xcpTab.clearLog();
+  xcpStop();
 }
 
 // ── Active master ─────────────────────────────────────────────────────────────
@@ -299,25 +301,30 @@ async function xcpSend(bytes, label, opts = {}) {
   if (window.fuzzBusPaused && window.fuzzBusPaused()) {
     xcpReadout('⚠ Bus is paused - command sent but no response can be received while paused', true);
   }
+  // Reserve the slot before awaiting the TX lock. Clear/stop invalidates this send.
+  const pending = { pid: bytes[0], label, onResp: opts.onResp };
+  xcpPending = pending;
+  xcpUpdateButtons();
   const ok = await window.fuzzTxFrame(xcpCfg.cro, xcpCfg.isExt, bytes.length, bytes);
-  if (!ok) { xcpReadout(label + ': TX failed (bus closed?)', true); return; }
+  if (xcpPending !== pending) return;
+  if (!ok) {
+    xcpPending = null;
+    xcpUpdateButtons();
+    xcpReadout(label + ': TX failed (bus closed?)', true);
+    return;
+  }
   xcpLastCmd = { pid: bytes[0], data: bytes.slice(), ts: Date.now() };
   xcpTab.pushLog({ ts: Date.now(), dir: 'cro', id: xcpCfg.cro, data: bytes.slice(), cls: '', type: XCP_CMD[bytes[0]] || 'CMD', summary: xcpDecodeCmd(bytes).summary });
-  xcpPending = {
-    pid: bytes[0], label,
-    onResp: opts.onResp,
-    timer: setTimeout(() => {
-      xcpPending = null;
-      xcpReadout(label + ': timeout (no response)', true);
-      xcpTab.pushLog({ ts: Date.now(), dir: 'dto', id: xcpCfg.dto, data: [], cls: 'err', type: 'TIMEOUT', summary: label + ' timed out' });
-      xcpUpdateButtons();
-    }, XCP_TIMEOUT),
-  };
-  xcpUpdateButtons();
-  // Demo slave: when global Demo mode is on, fabricate a plausible DTO response. Re-check demo-active
-  // at fire time so a response queued before a stop/clear can't arrive late and re-open the connection.
-  if (window.xcpDemoActive && window.xcpDemoActive())
-    setTimeout(() => { if (window.xcpDemoActive && window.xcpDemoActive()) xcpDemoRespond(bytes); }, 20);
+  pending.timer = setTimeout(() => {
+    if (xcpPending !== pending) return;
+    xcpPending = null;
+    xcpReadout(label + ': timeout (no response)', true);
+    xcpTab.pushLog({ ts: Date.now(), dir: 'dto', id: xcpCfg.dto, data: [], cls: 'err', type: 'TIMEOUT', summary: label + ' timed out' });
+    xcpUpdateButtons();
+  }, XCP_TIMEOUT);
+  if (window.xcpDemoActive?.()) setTimeout(() => {
+    if (xcpPending === pending && window.xcpDemoActive?.()) xcpDemoRespond(bytes);
+  }, 20);
 }
 
 function xcpConnect()      { if (!xcpReady()) { xcpShowTxHint(); return; } xcpConnectedUI = true; xcpUpdateConnectUI(); xcpSend([0xFF, 0x00], 'CONNECT', { onResp: (ok) => xcpReadout(ok ? 'connected' : 'CONNECT rejected', !ok) }); }
@@ -477,9 +484,11 @@ function xcpStopDemoDaq() { if (xcpDemoDaqTimer) { clearInterval(xcpDemoDaqTimer
 function xcpStop() {
   if (xcpPending && xcpPending.timer) clearTimeout(xcpPending.timer);
   xcpPending = null; xcpStopDemoDaq();
-  // Bus is gone - the slave session is no longer valid. Without this the panel keeps showing
-  // "Connected" with stale MAX_CTO/MTA tiles until the user hits Clear (xcpClear does reset it).
-  XCP.connected = false; xcpTab.markDirty();
+  xcpLastCmd = null; xcpDemoUploadQueue = []; xcpDemoMta = 0;
+  XCP.connected = false; XCP.resource = XCP.commModeBasic = XCP.maxCto = XCP.maxDto = null;
+  XCP.protoVer = XCP.transVer = XCP.sessionStatus = XCP.protection = null; XCP.byteOrder = 'le';
+  XCP.mta = null;
+  xcpReadout(''); xcpTab.markDirty();
   xcpConnectedUI = false; xcpUpdateConnectUI();
   xcpUpdateButtons();
 }
@@ -566,7 +575,7 @@ const xcpTab = window.makeStackedLogTab({
   onTick: xcpUpdateButtons,
   renderTop: xcpRenderSession,
   // Coalesce a fast DAQ stream into one updating row so it can't flood the DOM.
-  coalesce: (prev, e) => e.isDaq && prev.isDaq && prev.id === e.id && (e.ts - prev.ts) < XCP_DAQ_COALESCE_MS,
+  coalesce: (prev, e) => e.isDaq && prev.isDaq && prev.id === e.id && prev.data[0] === e.data[0] && (e.ts - prev.ts) < XCP_DAQ_COALESCE_MS,
   row: (e) => {
     const dirLbl = e.dir === 'cro' ? '▲ CRO' : '▼ DTO';
     const cnt = e.count && e.count > 1 ? ` <span style="color:var(--text3)">×${e.count}</span>` : '';

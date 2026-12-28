@@ -281,9 +281,11 @@ function coNodeFor(node) {
 
 // ── Ingest hook ───────────────────────────────────────────────────────────────
 function canopenIngestFrame(frame) {
-  if (frame.isExt) return;                             // CANopen is 11-bit only
+  if (frame.isExt || frame.isRtr) return;                             // CANopen is 11-bit only
   const id = frame.id, d = frame.data, ts = Date.now();
-  const c = coClassify(id);
+  // A configured response COB-ID need not fall in the default SDO range.
+  const c = coPending && id === coPending.rspId
+    ? { node: coPending.node, type: 'SDO tx', kind: 'sdo_tx' } : coClassify(id);
   if (c.node) { const n = coNodeFor(c.node); n.lastSeen = ts; n.types.add(coTypeBadge(c.kind)); }
 
   let summary = '', emcy = false;
@@ -309,7 +311,7 @@ function coTypeBadge(kind) {
 function canopenClear() {
   coTab.clearLog(); coNodes.clear();
   if (coPending && coPending.timer) clearTimeout(coPending.timer);
-  coPending = null; coDemoSeg = null;
+  coPending = null; coDemoSeg = null; coReadout(''); coUpdateButtons();
   coTab.markDirty();
 }
 
@@ -327,20 +329,23 @@ function coConfirmSession() {
 }
 
 // Low-level: send one frame, log it, optionally drive the Demo server.
-async function coTx(id, dlc, bytes, dir, dec) {
-  const ok = await window.fuzzTxFrame(id, false, dlc, bytes);
-  if (!ok) return false;
-  coTab.pushLog({ ts: Date.now(), id, node: id & 0x7F, kind: dir === 'rx' ? 'sdo_rx' : 'nmt', type: coClassify(id).type, data: bytes.slice(), summary: dec });
-  if (window.canopenDemoActive && window.canopenDemoActive()) setTimeout(() => coDemoServer(id, bytes), 15);
-  return true;
-}
-
-function coArmTimer(node) {
-  return setTimeout(() => {
-    coPending = null;
-    coReadout('SDO timeout (no response from node ' + node + ')', true);
-    coUpdateButtons();
+async function coTx(bytes, summary) {
+  const pending = coPending;
+  const { node, reqId, rspId } = pending;
+  // Each segment owns its own timeout, TX completion and simulated response.
+  clearTimeout(pending.timer);
+  const timer = pending.timer = setTimeout(() => {
+    if (current()) coSdoFail('SDO timeout (no response from node ' + node + ')');
   }, coCfg.sdoTimeout || 1000);
+  const current = () => coPending === pending && pending.timer === timer;
+  coUpdateButtons();
+  const ok = await window.fuzzTxFrame(reqId, false, 8, bytes);
+  if (!current()) return;
+  if (!ok) { coSdoFail('TX failed (bus closed?)'); return; }
+  coTab.pushLog({ ts: Date.now(), id: reqId, node, kind: 'sdo_rx', type: 'SDO rx', data: bytes.slice(), summary });
+  if (window.canopenDemoActive?.()) setTimeout(() => {
+    if (current() && window.canopenDemoActive?.()) coDemoServer(rspId, bytes);
+  }, 15);
 }
 
 // SDO upload (read). Resolves via coSdoResolve() in the ingest hook.
@@ -348,12 +353,10 @@ async function coSdoRead(node, index, sub) {
   if (!coReady()) { coShowTxHint(); return; }
   if (coPending) { coReadout('busy - one SDO transaction at a time', true); return; }
   if (!coConfirmSession()) return;
-  const req = coSdoReqId(node);
   const dec = coDecodeSdo([0x40, index & 0xFF, (index >> 8) & 0xFF, sub], 'rx').summary;
-  coPending = { node, kind: 'read', rspId: coSdoRspId(node), index, sub, seg: false, buf: [], toggle: false, timer: coArmTimer(node) };
+  coPending = { node, kind: 'read', reqId: coSdoReqId(node), rspId: coSdoRspId(node), index, sub, seg: false, buf: [], toggle: false };
   coReadout(`reading ${coH(index, 4)}/${coH(sub)} from node ${node}…`);
-  if (!await coTx(req, 8, [0x40, index & 0xFF, (index >> 8) & 0xFF, sub, 0, 0, 0, 0], 'rx', dec)) { coSdoFail('TX failed (bus closed?)'); return; }
-  coUpdateButtons();
+  await coTx([0x40, index & 0xFF, (index >> 8) & 0xFF, sub, 0, 0, 0, 0], dec);
 }
 
 // SDO download (write, expedited ≤4 bytes).
@@ -363,11 +366,9 @@ async function coSdoWrite(node, index, sub, value, size) {
   if (!coConfirmSession()) return;
   const cs = 0x23 | ((4 - size) << 2);
   const bytes = [cs, index & 0xFF, (index >> 8) & 0xFF, sub, value & 0xFF, (value >> 8) & 0xFF, (value >> 16) & 0xFF, (value >>> 24) & 0xFF];
-  const req = coSdoReqId(node);
-  coPending = { node, kind: 'write', rspId: coSdoRspId(node), index, sub, timer: coArmTimer(node) };
+  coPending = { node, kind: 'write', reqId: coSdoReqId(node), rspId: coSdoRspId(node), index, sub };
   coReadout(`writing ${coH(index, 4)}/${coH(sub)} = ${coExpVal(bytes, size)} on node ${node}…`);
-  if (!await coTx(req, 8, bytes, 'rx', coDecodeSdo(bytes, 'rx').summary)) { coSdoFail('TX failed (bus closed?)'); return; }
-  coUpdateButtons();
+  await coTx(bytes, coDecodeSdo(bytes, 'rx').summary);
 }
 
 // Hard cap on segmented-upload reassembly. A server (or line noise) that keeps dribbling
@@ -376,32 +377,42 @@ const CO_SDO_SEG_MAX = 65536;
 // Called from the ingest hook for every 0x580+node frame; advances the in-flight SDO.
 function coSdoResolve(id, dec, d) {
   if (!coPending || id !== coPending.rspId) return;
+  if (d.length !== 8) return;
+  if (dec.kind === 'upseg') {
+    if (!coPending.seg) return;
+  } else {
+    if (dec.idx !== coPending.index || dec.sub !== coPending.sub) return;
+    if (coPending.seg && dec.kind !== 'abort') return;
+  }
   if (dec.kind === 'abort') { coSdoFail('aborted · ' + (CO_SDO_ABORT[dec.abort] || coH(dec.abort, 8))); return; }
   if (coPending.kind === 'write') {
-    if (dec.kind === 'dlresp') coSdoOk(`wrote ${coH(coPending.index, 4)}/${coH(coPending.sub)} on node ${coPending.node}`);
+    if (d[0] === 0x60) coSdoOk(`wrote ${coH(coPending.index, 4)}/${coH(coPending.sub)} on node ${coPending.node}`);
     return;
   }
   // read
   if (dec.kind === 'upresp') { coSdoOk(`${coH(coPending.index, 4)}/${coH(coPending.sub)} = ${coExpVal(d, dec.size)}`); return; }
   if (dec.kind === 'upinit') {                         // segmented - request the first segment
-    coPending.seg = true; coPending.buf = []; coPending.toggle = false; coPending.total = dec.total;
-    clearTimeout(coPending.timer); coPending.timer = coArmTimer(coPending.node);
-    coTx(coSdoReqId(coPending.node), 8, [0x60, 0, 0, 0, 0, 0, 0, 0], 'rx', 'Upload segment request');
+    coPending.seg = true; coPending.buf = []; coPending.toggle = false; coPending.total = (d[0] & 1) ? dec.total : null;
+    coTx([0x60, 0, 0, 0, 0, 0, 0, 0], 'Upload segment request');
     return;
   }
   if (dec.kind === 'upseg') {                          // a segment of data
     const cs = d[0]; const n = (cs >> 1) & 0x7; const last = cs & 0x01;
+    if (!!(cs & 0x10) !== coPending.toggle) { coSdoFail('SDO segment toggle mismatch'); return; }
     const valid = 7 - n;
+    const length = coPending.buf.length + valid;
+    const total = coPending.total;
+    if ((!last && n) || (total !== null && (length > total || (last && length !== total)))) {
+      coSdoFail('SDO segment length mismatch'); return;
+    }
     for (let i = 0; i < valid; i++) coPending.buf.push(d[1 + i]);
-    clearTimeout(coPending.timer);
     if (coPending.buf.length > CO_SDO_SEG_MAX) { coSdoFail(`segmented upload exceeded ${CO_SDO_SEG_MAX} bytes - aborting`); return; }
-    coPending.timer = coArmTimer(coPending.node);
     if (last) {
       const all = coPending.buf;
       coSdoOk(`${coH(coPending.index, 4)}/${coH(coPending.sub)} = "${coAscii(all)}" (${all.length} bytes: ${coHexBytes(all)})`);
     } else {
       coPending.toggle = !coPending.toggle;
-      coTx(coSdoReqId(coPending.node), 8, [0x60 | (coPending.toggle ? 0x10 : 0), 0, 0, 0, 0, 0, 0, 0], 'rx', 'Upload segment request');
+      coTx([0x60 | (coPending.toggle ? 0x10 : 0), 0, 0, 0, 0, 0, 0, 0], 'Upload segment request');
     }
   }
 }
@@ -431,7 +442,7 @@ async function coSync() {
   coReadout('SYNC sent'); coTab.markDirty();
 }
 
-function coStop() { if (coPending && coPending.timer) clearTimeout(coPending.timer); coPending = null; coStopDemo(); coUpdateButtons(); }
+function coStop() { if (coPending && coPending.timer) clearTimeout(coPending.timer); coPending = null; coSessionConfirmed = false; coReadout(''); coStopDemo(); coUpdateButtons(); }
 
 // ── Demo CANopen node (active only when global Demo mode is on) ─────────────────
 // A small device dictionary the Demo SDO server answers from.
@@ -442,9 +453,7 @@ const CO_DEMO_OD = {
   0x6000: { sub: { 1: { exp: 0x00, rw: true } } },                     // a writable example object
 };
 
-function coDemoServer(reqId, req) {
-  const node = reqId & 0x7F;
-  const rspId = coSdoRspId(node);
+function coDemoServer(rspId, req) {
   const send = (bytes) => { if (window.ingestFrame) window.ingestFrame({ id: rspId, isExt: false, isRtr: false, dlc: 8, data: bytes }); };
   const cs = req[0];
   // Upload segment request → serve next chunk of the active string.

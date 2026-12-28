@@ -331,3 +331,38 @@ in both themes, including links, horizontal fit and answer reveals.
 have a teaching pass. Their review banners and scripts remain unchanged.
 Only those pages and this journal changed. Static checks passed. Human
 review remains pending on every page.
+
+## Active XCP and CANopen review at `eec7e3b`
+
+Used the controls in `index.html` with Demo traffic, mock sends and synthetic
+replies. Replayed the new browser fixture in `.github/scripts/smoke.mjs`
+against the original checkout and the fixes.
+
+- **XCP** — Two Connect clicks while the first send was held queued two
+  commands. Completing the send after Clear repopulated the log. A one-byte
+  positive reply could also show a connected session. Reserve the transaction
+  before awaiting TX, pair replies only after TX completes, require the full
+  CONNECT payload and invalidate pending work and session data on Clear or
+  disconnect. Demo Connect and the three-part Get ID still complete.
+- **Stacked log** — DAQ PIDs 1, 2, 2 on one DTO ID collapsed into a single
+  row. Include PID in XCP’s coalescing rule. The rendered log now shows PID 1
+  followed by PID 2 ×2. The shared table and other tabs stay unchanged.
+- **CANopen** — An unrelated object, premature segment or short reply could
+  complete a read. Repeated toggles and truncated segmented transfers could
+  report success. Check the object, phase, toggle and indicated length.
+  Hold both COB-IDs for the transfer and route its configured response ID
+  before default classification. Reading 0x1008/0 via 0x321 now returns the
+  Demo device name. Scope delayed sends and simulated replies to their step,
+  so Clear cannot be followed by a stale Demo reply. Disconnect also resets
+  the active-transmit confirmation for the next connection.
+
+Additional mock checks covered both no-response timeouts, a failed segment
+send and unrelated then matching write confirmations. No hardware was
+connected. Clear invalidates local transaction state and cannot recall a
+frame already handed to the transport. Physical response timing and device
+interoperability remain unverified.
+
+Syntax, static checks and the full Chromium smoke suite passed. This
+environment blocks file URLs, so the local runner used loopback HTTP
+and ignored the automatic favicon 404. Those runner adjustments stayed
+outside the repository.
