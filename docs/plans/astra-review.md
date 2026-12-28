@@ -495,3 +495,42 @@ and delayed replies together. This can carry active work across sessions,
 so it takes priority over two other gaps — scheduler first-send overlap
 when write latency exceeds the period, and Stop/restart during a held
 fuzzer burst. Those two timing cases still need reproduction.
+
+## OBD probe and Quick Watch after `52494d5`
+
+The first local regression run failed 16 checks. With only the CAN write
+mocked and readiness held true, another pump after disconnect sent block
+20 to the mock. Switching protocol or applying another OBD workspace also
+left the old request able to accept a delayed reply. Clear dropped the
+ISO-TP entry but left the poll callback and queued work behind.
+
+- **Session changes** — Cancel both pollers before awaiting adapter close,
+  on leaving OBD, applying a workspace, clearing the ISO-TP log or losing
+  transmit readiness. Invalid IDs stop polling with a warning. Disconnect,
+  protocol and workspace changes also discard measured values and PID
+  support shading. Restoring a selection does not start transmission.
+- **Shared transport** — Track which PID and poller own the request.
+  A valid manual send ends the probe sequence and marks its waiting row
+  as superseded. An enabled watch waits for the manual transaction.
+  The scheduler's Quick Watch Stop leaves probes and manual sends alone.
+  Removing the last selected PID stops the watch. Earlier removals update
+  the badge and retire any outstanding poll for the removed PID.
+- **Late replies** — Ignore another PID's positive response while polling.
+  Scope delayed Demo frames to the ISO-TP transaction that scheduled them.
+  An actual late response to an identical PID from the same ECU can look
+  identical to the new response. Mode 01 negative replies lack a PID.
+  Local cancellation cannot recall a write already handed to the adapter.
+
+The Chromium regression drives the pump, real ISO-TP receive path and
+synthetic replies, including a same-PID Demo restart. No device or tunnel
+was used. Syntax and static checks and six relay tests passed.
+The full Chromium suite passed with unchanged goldens using the local
+loopback runner and the same favicon exception as above.
+
+**Next priority — TX scheduler first send.** Reproduced separately in
+Chromium with a new row at 20 ms and a mock `txTransmitRaw` that held every
+write. After 90 ms two writes had started before either resolved.
+`txSetEnabled` sends immediately and arms a separate timeout. Check a
+single awaited loop from the first send, including disable/re-enable,
+Suspend/Resume and changing the period during a held write. Fuzzer
+Stop/restart during a burst still needs reproduction.

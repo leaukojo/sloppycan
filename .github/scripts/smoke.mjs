@@ -1170,6 +1170,107 @@ for (const issue of await page.evaluate(async () => {
   return issues;
 })) fail(where, issue);
 
+// Drive the real poller synchronously with synthetic replies and no transport.
+where = 'OBD poll lifecycle';
+await load('index.html');
+for (const issue of await page.evaluate(async () => {
+  const issues = [], sent = [], el = id => document.getElementById(id);
+  window.fuzzBusReady = () => true;
+  isotpTxCan = async data => { sent.push(data[2]); };
+  const workspace = defaultWorkspaceData();
+  Object.assign(workspace.isotp, { proto:'obd', obdWatch:[12, 13], txId:'7E1', rxId:'7E9' });
+  const reply = (pid, ...bytes) => isotpIngestFrame({
+    id:0x7E9, isExt:false, data:[2 + bytes.length, 0x41, pid, ...bytes],
+  });
+  const idle = label => {
+    const n = sent.length;
+    obdPump();
+    if (sent.length !== n || obdPumpTimer || obdProbeQueue.length || obdWatchOn ||
+        isotpPendingEl || isotpTimer || obdCapture || el('obdWatchBtn').textContent !== 'Start')
+      issues.push(label + ' retained work');
+  };
+  for (const [label, stop] of [
+    ['disconnect', () => disconnectSerial()],
+    ['protocol', () => isotpSetProtoMode('uds')],
+    ['workspace', () => applySettings(workspace)],
+    ['Clear', () => clearIsotpLog()],
+    ['listen-only', () => {
+      el('listenOnly').checked = true;
+      obdUpdateAvailability();
+      el('listenOnly').checked = false;
+    }],
+  ]) {
+    applySettings(workspace);
+    obdWatchStart(); obdProbeStart(); obdPump();
+    if (sent.at(-1) !== 0 || !isotpPendingEl) issues.push(label + ' did not start probe');
+    await stop();
+    idle(label);
+    reply(0, 128, 0, 0, 0);
+    if (obdSupported?.has(1)) issues.push(label + ' accepted delayed probe');
+  }
+
+  applySettings(workspace);
+  obdWatchStart(); obdPump();
+  window.obdStop();
+  reply(12, 16, 0);
+  if (obdWatchVals.has(12)) issues.push('updated stopped watch');
+  obdWatchStart(); obdPump();
+  obdWatchToggle(12, false);
+  if (el('obdWatchActiveCount').textContent !== '1') issues.push('stale badge count');
+  obdPump();
+  reply(12, 16, 0);
+  if (obdWatchVals.has(12) || !isotpPendingEl) issues.push('late reply consumed next poll');
+  reply(13, 42);
+  if (!obdWatchVals.get(13)?.includes('42')) issues.push('lost matching reply');
+  obdWatchToggle(13, false);
+  idle('last PID removed');
+
+  applySettings(workspace);
+  obdWatchStart(); obdProbeStart(); obdPump();
+  window.obdStop();
+  for (const block of [0, 32, 64, 96]) {
+    obdPump();
+    if (sent.at(-1) !== block) issues.push('probe lost block ' + block);
+    reply(block, 128, 0, 0, 0);
+  }
+  idle('completed probe');
+  if (obdSupported?.size !== 4) issues.push('lost probe results');
+  obdProbeStart(); obdPump();
+  const probe = isotpPendingEl;
+  el('isotpInput').value = '01 0D';
+  await isotpSend();
+  reply(13, 50);
+  idle('manual preemption');
+  if (probe?.textContent.includes('waiting')) issues.push('preempted probe still waiting');
+  applySettings(workspace);
+  if (obdSupported || obdWatchVals.size || document.querySelector('.obd-unsup'))
+    issues.push('workspace inherited measurements');
+
+  obdProbeStart();
+  el('isotpTxId').value = '';
+  obdPump();
+  el('isotpTxId').value = '7E1';
+  idle('invalid ID');
+
+  // A cancelled Demo response can even have the same PID as a new poll.
+  obdWatchStart(); obdPump();
+  demoInjectIsoTp([0x41, 12, 16, 0], 0x7E9, isotpCfg());
+  obdWatchStop(); obdWatchStart(); obdPump();
+  await new Promise(resolve => setTimeout(resolve, 150));
+  if (!isotpPendingEl || obdWatchVals.has(12)) issues.push('cancelled Demo reply reached new watch');
+  reply(12, 32, 0);
+  if (!obdWatchVals.has(12)) issues.push('restarted watch missed reply');
+  el('isotpInput').value = '01 0D';
+  await isotpSend();
+  const manual = isotpPendingEl;
+  obdPump();
+  obdWatchStop();
+  if (!manual || isotpPendingEl !== manual) issues.push('watch displaced manual request');
+  reply(13, 50);
+  idle('manual completion');
+  return issues;
+})) fail(where, issue);
+
 // Click the real ISO-TP link with a held write and unrelated traffic in the same millisecond.
 where = 'See CAN Traffic';
 await load('index.html');

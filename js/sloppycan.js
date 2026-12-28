@@ -1441,6 +1441,7 @@ function requireBusForCarlito() {
 window.requireBusForCarlito = requireBusForCarlito;
 
 async function disconnectSerial() {
+  obdStopPolling('disconnected', true); // before the first asynchronous adapter close
   resetTxQueues();
   if (slcanSocket) {
     const ws = slcanSocket;
@@ -1463,7 +1464,6 @@ async function disconnectSerial() {
   resetConnectionState();
   stopAllTx();
   if (window.fuzzStop) window.fuzzStop();
-  if (window.obdStop) window.obdStop();
   // An ISO-TP transaction cannot finish without the bus: end it, so no timer outlives the link and
   // its entry does not sit on "waiting…".
   { const el = isotpPendingEl; isotpCancelAll(); isotpPendingEl = null; if (el) isotpMarkError(el, 'disconnected'); }
@@ -3187,9 +3187,11 @@ function demoUdsResponse(req) {
 // arrive after its FF) - a per-frame random delay could reorder them.
 function demoInjectIsoTp(respPayload, respId, cfg) {
   const frames = isotpBuildFrames(respPayload, cfg);
+  const epoch = isotpEpoch;
   const base   = 50 + Math.random() * 60; // 50–110 ms simulated ECU latency
   frames.forEach((data, i) => {
     setTimeout(() => {
+      if (epoch !== isotpEpoch) return; // cancelled or superseded demo transaction
       ingestFrame({ id: respId, isExt: cfg.isExt, isRtr: false, dlc: data.length, data });
       countRxFrame();
     }, base + i * 12); // CFs staggered 12 ms apart, in order
@@ -3415,9 +3417,8 @@ function isotpCancelAll() {
   isotpRxMap.clear();
   isotpFuncMode = false;
   isotpEpoch++;  // signal any in-flight isotpFlushCFs that its state was torn down mid-flush
-  // NOTE: obdCaptureCb is intentionally NOT cleared here - the success path calls isotpCancelAll()
-  // *before* isotpMarkDone(), which needs the callback to still be live. A manual send clears it
-  // itself at the top of isotpSend().
+  // NOTE: obdCapture is intentionally NOT cleared here - the success path calls isotpCancelAll()
+  // *before* isotpMarkDone(), which needs the poll identity. Cancellation uses obdCancelPoll().
 }
 
 // ── RX state machine ─────────────────────────────────────────────────────────
@@ -3464,6 +3465,13 @@ function isotpIngestFrame(frame) {
   const pci = isotpDecodePci(frame.data, cfg.addrMode);
   if (!pci) return;
 
+  // Probe and watch request one short Mode 01 PID. A delayed answer for a
+  // different PID must not complete this poll or restart its timeout.
+  if (obdCapture) {
+    if (pci.kind !== 'sf') return;
+    const [sid, pid] = pci.payload;
+    if (!(sid === 0x41 && pid === obdCapture.pid) && !(sid === 0x7F && pid === 0x01)) return;
+  }
   if (pci.kind === 'sf') {
     // ── Single Frame response ─────────────────────────────────────────────
     if (pci.pending) { // ResponsePending: annotate entry, reset timer, keep waiting
@@ -3849,7 +3857,7 @@ function isotpAddPendingNote(wrap, payload) {
 }
 
 function isotpMarkDone(wrap, payload) {
-  if (obdCaptureCb) { const cb = obdCaptureCb; obdCaptureCb = null; cb(payload); }
+  obdCompletePoll(payload);
   if (!wrap.isConnected) return;
   const id    = (wrap.dataset.entryId || 'u0') + 'r';
   const rx    = wrap.querySelector('.isotp-rx');
@@ -3874,7 +3882,7 @@ function isotpMarkDone(wrap, payload) {
 }
 
 function isotpMarkTimeout(wrap) {
-  if (obdCaptureCb) { const cb = obdCaptureCb; obdCaptureCb = null; cb(null); }
+  obdCompletePoll(null);
   if (!wrap.isConnected) return;
   const wt = wrap.querySelector('.isotp-rx-waiting');
   if (wt) { wt.style.fontStyle='normal'; wt.innerHTML=`<span style="min-width:22px;flex-shrink:0"></span><span style="color:var(--red)">no response - timeout (${ISOTP_TIMEOUT} ms)</span>`; }
@@ -3899,7 +3907,7 @@ function isotpShowTimeoutBanner() {
 }
 
 function isotpMarkError(wrap, reason) {
-  if (obdCaptureCb) { const cb = obdCaptureCb; obdCaptureCb = null; cb(null); }
+  obdCompletePoll(null);
   if (!wrap.isConnected) return;
   const wt = wrap.querySelector('.isotp-rx-waiting');
   if (wt) { wt.style.fontStyle='normal'; wt.innerHTML=`<span style="min-width:22px;flex-shrink:0"></span><span style="color:var(--red)">error - ${escHtml(reason)}</span>`; }
@@ -3916,6 +3924,7 @@ function isotpLogWarn(msg) {
 }
 
 function clearIsotpLog() {
+  obdStopPolling('cleared');
   document.getElementById('isotpLog').innerHTML = '';
   isotpCancelAll();
   isotpPendingEl = null;
@@ -4038,13 +4047,13 @@ async function isotpSend() {
   isotpHistoryIdx = -1;
   input.value = '';
 
-  // Cancel any in-flight state
+  // A manual request supersedes the probe sequence. A running watch can
+  // resume its round-robin once the manual transaction finishes.
+  obdProbeQueue = [];
+  obdCancelPoll('superseded by manual request');
+  obdMaybeStopPump();
   isotpCancelAll();
   isotpPendingEl = null;
-  // A manual send preempts any in-flight watch/probe: drop its stale capture callback so this
-  // response can't be delivered to (and pollute) a watched PID. (Cleared here, not in
-  // isotpCancelAll, because the normal success path cancels *before* firing the callback.)
-  obdCaptureCb = null;
 
   // Functional broadcast (0x7DF / 0x18DB33F1) → aggregate responses from every ECU.
   isotpFuncMode  = isotpIsFunctional(cfg);
@@ -4080,7 +4089,7 @@ async function isotpSend() {
 // requests serialize on the single in-flight transaction (isotpPendingEl).
 let obdProtoMode = 'uds';      // 'uds' | 'obd' | 'kwp'
 let obdInited    = false;      // palette/picker/watch DOM built once
-let obdCaptureCb = null;       // tapped by isotpMarkDone/Timeout/Error with the RX payload
+let obdCapture = null;         // current Mode 01 poll {pid, watch}
 let obdSupported = null;       // Set<pid> from last probe (null = not probed)
 let obdProbeQueue = [];        // remaining probe blocks (0x00/0x20/0x40/0x60)
 let obdWatch     = [];         // ordered Mode-01 PIDs being watched
@@ -4138,6 +4147,7 @@ function isotpSetProtoMode(mode) {
       document.getElementById('isotpLog').children.length > 0) {
     isotpProtoSwitchWarn();
   }
+  if (prev === 'obd' && next !== prev) obdStopPolling('protocol changed', true);
   obdProtoMode = next;
   // Load the entering mode's remembered IDs (last valid, or its default). A cleared/invalid
   // field in the leaving mode was never remembered, so it's discarded - not carried over.
@@ -4170,8 +4180,6 @@ function isotpSetProtoMode(mode) {
   if (obdProtoMode === 'obd') {
     obdInit();
     obdUpdateAvailability();
-  } else {
-    obdWatchStop();
   }
   if (obdProtoMode === 'kwp') kwpInit();   // leave Tx/Rx IDs untouched in KWP mode
   if (obdProtoMode === 'uds') udsInit();
@@ -4409,18 +4417,19 @@ function obdSend(bytes) {
   isotpSend();
 }
 
-// Send a request programmatically (probe / watch). `opts.log` controls whether it
-// appears in the conversation; `opts.onDone(payload|null)` receives the response.
-// Returns false if the bus is busy (caller should retry on the next pump tick).
-function obdRequest(payload, opts) {
-  opts = opts || {};
-  if (!obdBusReady()) return false;
-  if (isotpPendingEl || isotpRxState || isotpTxQueue.length || isotpFuncMode || isotpRxMap.size) return false;
+// One Mode 01 PID per poll. Only probe requests appear in the log.
+function obdRequest(pid, kind) {
+  if (!obdBusReady() || isotpPendingEl || isotpRxState || isotpTxQueue.length || isotpFuncMode || isotpRxMap.size) return false;
   const cfg = isotpCfg();
-  if (isNaN(cfg.txId) || isNaN(cfg.rxId)) return false;
-  isotpCancelAll(); isotpPendingEl = null;
-  obdCaptureCb = opts.onDone || null;
-  isotpPendingEl = opts.log ? isotpAppendEntry(payload) : document.createElement('div');
+  if (isNaN(cfg.txId) || isNaN(cfg.rxId)) {
+    isotpLogWarn('Polling stopped - invalid Tx/Rx ID');
+    obdStopPolling('invalid Tx/Rx ID');
+    return;
+  }
+  const payload = [0x01, pid];
+  isotpCancelAll();
+  obdCapture = { pid, watch:kind === 'watch' };
+  isotpPendingEl = obdCapture.watch ? document.createElement('div') : isotpAppendEntry(payload);
   const frames = isotpBuildFrames(payload, cfg);
   isotpSendFirst(frames[0], cfg, isotpPendingEl).catch(e => log(`ISO-TP send failed: ${e.message}`, 'err'));  // async, fire-and-forget; the timer below ends it (an immediate error would make the watch pump retry every tick)
   if (frames.length > 1) { isotpTxQueue = frames.slice(1); isotpCfBlkCnt = 0; }
@@ -4429,19 +4438,48 @@ function obdRequest(payload, opts) {
   return true;
 }
 
+function obdCompletePoll(payload) {
+  const poll = obdCapture;
+  obdCapture = null;
+  if (!poll) return;
+  if (poll.watch) obdWatchDone(poll.pid, payload);
+  else obdProbeDone(poll.pid, payload);
+}
+
+// Only cancel ISO-TP state owned by the poller. A manual request may be
+// using the same transport while the watch waits for its next turn.
+function obdCancelPoll(reason) {
+  if (!obdCapture) return;
+  obdCapture = null;
+  const el = isotpPendingEl;
+  isotpCancelAll();
+  isotpPendingEl = null;
+  if (el) isotpMarkError(el, reason);
+}
+
+function obdStopPolling(reason, resetResults = false) {
+  obdProbeQueue = [];
+  obdCancelPoll(reason);
+  obdWatchStop();
+  if (resetResults && obdInited) {
+    obdSupported = null;
+    obdWatchVals.clear();
+    obdRenderProbe();
+    obdRenderWatch();
+    document.querySelectorAll('#obdPalette .obd-unsup').forEach(el => el.classList.remove('obd-unsup'));
+  }
+}
+
 // Drives the probe queue and the watch round-robin - one request at a time.
 function obdPump() {
-  if (!obdBusReady()) { obdWatchStop(); return; }
-  if (isotpPendingEl || isotpRxState || isotpTxQueue.length || isotpFuncMode || isotpRxMap.size) return; // busy
+  if (!obdBusReady()) { obdStopPolling('bus unavailable'); return; }
   if (obdProbeQueue.length) {
-    const blk = obdProbeQueue.shift();
-    obdRequest([0x01, blk], { log:true, onDone: p => obdProbeDone(blk, p) });
+    if (obdRequest(obdProbeQueue[0], 'probe')) obdProbeQueue.shift();
     return;
   }
   if (obdWatchOn && obdWatch.length && !txSuspended) {
     const pid = obdWatch[obdWatchIdx % obdWatch.length];
-    obdWatchIdx++;
-    obdRequest([0x01, pid], { log:false, onDone: p => obdWatchDone(pid, p) });
+    if (obdRequest(pid, 'watch')) obdWatchIdx++;
   }
 }
 
@@ -4460,6 +4498,7 @@ function obdMaybeStopPump() {
 // ── Supported-PIDs probe ──────────────────────────────────────────────────────
 function obdProbeStart() {
   if (!obdBusReady()) { isotpLogWarn('Probe disabled - bus closed or listen-only'); return; }
+  if (obdCapture && !obdCapture.watch) obdCancelPoll('probe restarted');
   obdSupported = new Set();
   obdProbeQueue = [0x00, 0x20, 0x40, 0x60];
   obdRenderProbe();
@@ -4492,9 +4531,14 @@ function obdRenderProbe() {
 // ── Quick Watch ───────────────────────────────────────────────────────────────
 function obdWatchToggle(pid, on) {
   if (on) { if (!obdWatch.includes(pid)) obdWatch.push(pid); }
-  else    { obdWatch = obdWatch.filter(p => p !== pid); obdWatchVals.delete(pid); }
+  else {
+    if (obdCapture?.watch && obdCapture.pid === pid) obdCancelPoll('PID removed');
+    obdWatch = obdWatch.filter(p => p !== pid);
+    obdWatchVals.delete(pid);
+    if (!obdWatch.length) obdWatchStop();
+  }
   obdRenderWatch();
-  if (obdWatchOn) renderTxModuleRows();   // keep the scheduler mirror in sync while watching
+  if (obdWatchOn) obdWatchUpdateIndicator();
   if (window.obdScheduleSave) window.obdScheduleSave();
 }
 function obdWatchStart() {
@@ -4513,6 +4557,7 @@ function obdWatchStart() {
   obdWatchUpdateIndicator();
 }
 function obdWatchStop() {
+  if (obdCapture?.watch) obdCancelPoll('watch stopped');
   if (!obdWatchOn) { obdMaybeStopPump(); return; }
   obdWatchOn = false;
   const btn = document.getElementById('obdWatchBtn');
@@ -4572,7 +4617,7 @@ function obdUpdateAvailability() {
   }
   const hint = document.getElementById('obdHint');
   if (hint) hint.style.display = ready ? 'none' : 'block';
-  if (!ready) obdWatchStop();
+  if (!ready) obdStopPolling('bus unavailable');
 }
 
 function obdOnShow() {
@@ -4596,7 +4641,7 @@ function obdApply(watchPids) {
     obdRenderWatch();
   }
 }
-window.obdStop = obdWatchStop; // called from disconnectSerial
+window.obdStop = obdWatchStop; // scheduler badge stops Quick Watch only
 
 function isotpKeydown(e) {
   const input = document.getElementById('isotpInput');
@@ -4832,6 +4877,7 @@ function applySettings(d) {
   // forever and all persistence is silently dead for the rest of the session.
   try {
 
+  obdStopPolling('workspace changed', true);
   pinnedKeys.clear(); (d.pins   || []).forEach(k => pinnedKeys.add(k));
   frameColors.clear(); (d.colors || []).forEach(([k, v]) => frameColors.set(k, v));
   frameNotes.clear(); (d.notes  || []).forEach(([k, v]) => frameNotes.set(k, v));

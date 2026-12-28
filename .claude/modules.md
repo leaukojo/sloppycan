@@ -59,9 +59,9 @@ discarded and a mode's last valid IDs return with it.
   they are logged. `Clear DTCs (04)` is `confirm()`-gated.
 - **Supported-PIDs probe** (`obdProbeStart` / `obdProbeDone`): walks `01 00/20/40/60`, lights
   `#obdProbeGrid`.
-- **Quick Watch** (`obdWatch*`, `#obdWatchGrid`): round-robin poller via `obdRequest({log:false})`.
+- **Quick Watch** (`obdWatch*`, `#obdWatchGrid`): round-robin poller via `obdRequest(pid, 'watch')`.
 - **Single in-flight rule:** gated on `isotpPendingEl || isotpRxState || isotpTxQueue.length ||
-  isotpFuncMode || isotpRxMap.size`. Responses via `obdCaptureCb`, tapped in `isotpMarkDone` /
+  isotpFuncMode || isotpRxMap.size`. Responses via `obdCompletePoll`, tapped in `isotpMarkDone` /
   `isotpMarkTimeout` / `isotpMarkError`.
 - **Functional addressing (0x7DF):** auto-enables `isotpFuncMode`, routes to
   `isotpIngestFunctional`, accepts any responder (7E8–7EF / 0x18DAF1xx), keyed per ECU in
