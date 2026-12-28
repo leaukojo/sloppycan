@@ -66,7 +66,7 @@ discarded and a mode's last valid IDs return with it.
 - **Functional addressing (0x7DF):** auto-enables `isotpFuncMode`, routes to
   `isotpIngestFunctional`, accepts any responder (7E8–7EF / 0x18DAF1xx), keyed per ECU in
   `isotpRxMap` (`.isotp-ecu-tag` pills). Multi-frame FC goes to the physical ID via
-  `isotpSendFCTo` + `txIdOverride` on `isotpTxCan`.
+  `isotpSendFC(cfg, rid)` + `txIdOverride` on `isotpTxCan`.
 - **Persistence:** `isotp.proto` + `obdWatch` keys. Explainer `obd2-explainer.html`.
 
 ## KWP2000 / ISO 14230 (same tab, third mode)

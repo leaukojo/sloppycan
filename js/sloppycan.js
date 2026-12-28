@@ -3261,7 +3261,7 @@ let isotpRxState    = null;  // {totalLen, data[], seqExpected} - ongoing multi-
 let isotpPendingEl  = null;  // DOM wrap element awaiting a response
 let isotpTimer      = null;  // N_Bs / N_Cr timeout handle
 let isotpTxQueue    = [];    // CF frames queued to send after FC
-let isotpCfBlkCnt   = 0;     // frames sent since last FC
+let isotpCfRun      = null;  // sole active consecutive-frame sender
 let isotpEpoch      = new AbortController(); // owns queued writes and delayed callbacks
 let isotpEntrySeq   = 0;     // monotonic counter for unique decode-panel IDs
 // Functional-addressing (0x7DF / 0x18DB33F1) multi-responder state. Active only for
@@ -3338,22 +3338,23 @@ async function isotpSendFirst(data, cfg, wrap) {
   }
 }
 
-function isotpFcFailed(e) {
-  if (e.name !== 'AbortError') log(`ISO-TP FC send failed: ${e.message}`, 'err');
-}
-
-// Send a Flow Control frame (CTS) from tester to ECU.
-async function isotpSendFC(cfg) {
-  const pfx  = cfg.addrMode === 'extended' ? [cfg.addrByte] : [];
+// A failed CTS belongs to the reassembly that requested it. A later
+// transfer (even from the same ECU) must survive a delayed rejection.
+async function isotpSendFC(cfg, rid = null) {
+  const state = rid === null ? isotpRxState : isotpRxMap.get(rid);
+  const target = rid === null ? undefined : isotpPhysicalIdFor(rid, cfg.isExt);
+  const pfx = cfg.addrMode === 'extended' ? [cfg.addrByte] : [];
   const data = isotpPadFrame([...pfx, 0x30, cfg.blockSize, cfg.stmin], cfg.padding);
-  await isotpTxCan(data, cfg);
-}
-
-// Same FC, but addressed to a specific responder's physical request ID (functional mode).
-async function isotpSendFCTo(cfg, targetId) {
-  const pfx  = cfg.addrMode === 'extended' ? [cfg.addrByte] : [];
-  const data = isotpPadFrame([...pfx, 0x30, cfg.blockSize, cfg.stmin], cfg.padding);
-  await isotpTxCan(data, cfg, targetId);
+  try {
+    await isotpTxCan(data, cfg, target);
+  } catch (e) {
+    if (rid === null) {
+      if (isotpRxState === state) isotpTxFailed(e, isotpEpoch);
+    } else if (isotpRxMap.get(rid) === state) {
+      isotpRxMap.delete(rid);
+      isotpFuncAppendResponse(isotpPendingEl, rid, null, { error: 'FC send failed: ' + e.message });
+    }
+  }
 }
 
 // ── Functional addressing helpers ────────────────────────────────────────────
@@ -3385,24 +3386,30 @@ function isotpStminToMs(b) {
 // Send queued CF frames, pacing by the RECEIVER-dictated BlockSize/STmin from its Flow Control
 // (ISO 15765-2: the sender must honor the FC params). bs/stminMs come from the ECU's FC frame;
 // when absent (short FC) we fall back to our own configured values.
-async function isotpFlushCFs(cfg, bs, stminMs) {
-  const blkSize = bs != null ? bs : cfg.blockSize;
-  const gapMs   = stminMs != null ? stminMs : cfg.stminMs;
-  const epoch = isotpEpoch;
-  // Recheck after every STmin sleep before consuming another transaction's queue.
-  while (epoch === isotpEpoch && isotpTxQueue.length > 0) {
-    await isotpTxCan(isotpTxQueue.shift(), cfg);
-    if (isotpEpoch !== epoch) return; // cancelled during the send - don't arm a timer against cleared state
-    isotpCfBlkCnt++;
-    if (blkSize > 0 && isotpCfBlkCnt >= blkSize) {
-      isotpCfBlkCnt = 0;
-      isotpArmTimer(); // block full - wait for next FC before continuing
-      return;
+async function isotpFlushCFs(cfg, fc) {
+  const run = isotpCfRun = { paused:false, resume:null };
+  let count = 0;
+  while (run === isotpCfRun && isotpTxQueue.length) {
+    // WAIT may arrive during a write or STmin. Finish that delay before
+    // adopting any new grant. Without a grant the WAIT timer stays armed.
+    if (run.paused) {
+      if (!run.resume) { isotpCfRun = null; return; }
+      fc = run.resume;
+      run.paused = false;
+      run.resume = null;
+      count = 0;
     }
-    if (gapMs > 0) await new Promise(r => setTimeout(r, gapMs));
+    await isotpTxCan(isotpTxQueue.shift(), cfg);
+    if (run !== isotpCfRun) return;
+    count++;
+    const bs = fc.bs ?? cfg.blockSize;
+    if (!isotpTxQueue.length || (bs && count >= bs && !run.paused)) break;
+    const gap = fc.stmin == null ? cfg.stminMs : isotpStminToMs(fc.stmin);
+    if (gap > 0) await new Promise(resolve => setTimeout(resolve, gap));
   }
-  if (isotpEpoch !== epoch) return; // queue emptied by isotpCancelAll during the final STmin gap
-  isotpArmTimer(); // all CFs sent, now await response
+  if (run !== isotpCfRun) return;
+  isotpCfRun = null;
+  isotpArmTimer(); // wait for the next block grant or the response
 }
 
 function isotpArmTimer() {
@@ -3431,7 +3438,7 @@ function isotpCancelAll() {
   if (isotpTimer) { clearTimeout(isotpTimer); isotpTimer = null; }
   isotpRxState  = null;
   isotpTxQueue  = [];
-  isotpCfBlkCnt = 0;
+  isotpCfRun = null;
   isotpRxMap.clear();
   isotpFuncMode = false;
   isotpEpoch.abort();
@@ -3513,7 +3520,7 @@ function isotpIngestFrame(frame) {
       return;
     }
     isotpRxState = { totalLen: pci.totalLen, data: pci.data, seqExpected: 1, cfRxCount: 0 };
-    isotpSendFC(cfg).catch(isotpFcFailed); // send initial Flow Control (CTS) - async, fire-and-forget
+    isotpSendFC(cfg);
     isotpArmTimer();
 
   } else if (pci.kind === 'cf') {
@@ -3534,7 +3541,7 @@ function isotpIngestFrame(frame) {
     } else if (cfg.blockSize > 0 && isotpRxState.cfRxCount >= cfg.blockSize) {
       // Block exhausted - send the next FC so ECU continues sending CFs
       isotpRxState.cfRxCount = 0;
-      isotpSendFC(cfg).catch(isotpFcFailed);    // async, fire-and-forget
+      isotpSendFC(cfg);
       isotpArmTimer();     // restart N_Cr timeout waiting for next CF
     } else {
       isotpArmTimer(); // reset N_Cr timeout
@@ -3544,12 +3551,18 @@ function isotpIngestFrame(frame) {
     // ── Flow Control (ECU → tester, for our multi-frame request) ──────────
     if (pci.fs === 0 && isotpTxQueue.length > 0) { // CTS - clear to send
       if (isotpTimer) { clearTimeout(isotpTimer); isotpTimer = null; }
-      // Honor the ECU's FC BlockSize / STmin (undefined on a short FC → flush falls back to cfg).
-      const fcBs = pci.bs != null ? pci.bs : undefined;
-      const fcStminMs = pci.stmin != null ? isotpStminToMs(pci.stmin) : undefined;
+      if (isotpCfRun) {
+        // Duplicate CTS must not start a concurrent drain or replace a grant.
+        if (isotpCfRun.paused && !isotpCfRun.resume) isotpCfRun.resume = pci;
+        return;
+      }
       const epoch = isotpEpoch;
-      isotpFlushCFs(cfg, fcBs, fcStminMs).catch(e => isotpTxFailed(e, epoch));  // async, fire-and-forget
+      isotpFlushCFs(cfg, pci).catch(e => isotpTxFailed(e, epoch));
     } else if (pci.fs === 1 && isotpTxQueue.length > 0) { // Wait - ECU asks us to pause; hold CFs and re-arm N_Bs to await the next FC
+      if (isotpCfRun) {
+        isotpCfRun.paused = true;
+        isotpCfRun.resume = null;
+      }
       isotpArmTimer();
     } else if (pci.fs === 2) { // Overflow - ECU can't buffer our message; abort rather than time out
       const el = isotpPendingEl;
@@ -3583,7 +3596,7 @@ function isotpIngestFunctional(frame, cfg) {
   } else if (pci.kind === 'ff') {
     // ── First Frame from this ECU - start its own reassembly, FC to its physical ID
     isotpRxMap.set(rid, { totalLen: pci.totalLen, data: pci.data, seqExpected: 1, cfRxCount: 0 });
-    isotpSendFCTo(cfg, isotpPhysicalIdFor(rid, cfg.isExt)).catch(isotpFcFailed); // async, fire-and-forget
+    isotpSendFC(cfg, rid);
     isotpArmTimer();
 
   } else if (pci.kind === 'cf') {
@@ -3605,7 +3618,7 @@ function isotpIngestFunctional(frame, cfg) {
       isotpArmTimer();
     } else if (cfg.blockSize > 0 && st.cfRxCount >= cfg.blockSize) {
       st.cfRxCount = 0;
-      isotpSendFCTo(cfg, isotpPhysicalIdFor(rid, cfg.isExt)).catch(isotpFcFailed);
+      isotpSendFC(cfg, rid);
       isotpArmTimer();
     } else {
       isotpArmTimer();
@@ -4094,7 +4107,6 @@ async function isotpSend() {
   } else {
     // Multi-frame request: FF sent above, wait for FC, then send CFs
     isotpTxQueue  = frames.slice(1);
-    isotpCfBlkCnt = 0;
     isotpArmTimer(); // waiting for FC from ECU
   }
 
@@ -4455,7 +4467,7 @@ function obdRequest(pid, kind) {
   isotpSendFirst(frames[0], cfg, isotpPendingEl).catch(e => {
     if (epoch === isotpEpoch) log(`ISO-TP send failed: ${e.message}`, 'err');
   });
-  if (frames.length > 1) { isotpTxQueue = frames.slice(1); isotpCfBlkCnt = 0; }
+  if (frames.length > 1) { isotpTxQueue = frames.slice(1); }
   isotpArmTimer();
   if (demoMode && !paused) demoIsoTpRespond(payload, cfg);
   return true;

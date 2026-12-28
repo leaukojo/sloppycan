@@ -576,3 +576,37 @@ second CTS while the first consecutive frame is held or sleeping, WAIT and
 overflow during that gap, and a failed flow-control write during receive.
 The replacement test above covers different transactions. It does not
 establish whether simultaneous flushes within one transaction are possible.
+
+## ISO-TP flow control after `6996ff8`
+
+Seven Chromium checks failed before the fix. With the first consecutive
+frame held, another CTS started a parallel send. During a 50 ms separation
+delay it bypassed the delay. WAIT armed a timeout but the original sender
+kept transmitting. A failed outgoing CTS left both physical and functional
+receivers waiting for data.
+
+- **Transmit** — One sender owns the consecutive-frame queue. Ignore a
+  duplicate CTS while sending. WAIT pauses after the current write and
+  separation delay. Keep one resume grant if it arrives during that wait,
+  then apply its block size and timing. Cancellation invalidates the sender.
+  The mock checks ordered sequence numbers, a one-frame resumed block,
+  separation, overflow and timer cleanup.
+- **Receive** — Bind each outgoing CTS to its reassembly state. A failed
+  physical write ends that transaction with an error. For a functional
+  request only the affected ECU is dropped. The other simulated responder
+  finished normally. A late failure after replacement leaves the new
+  request and timer intact.
+
+Tests used synthetic RX and local mock writes only. A write already handed
+to the adapter cannot be recalled. Hardware timing remains unverified.
+JavaScript syntax, static checks, the focused regression and six relay tests
+passed. The full Chromium suite also passed with unchanged goldens on
+the local loopback runner.
+
+**Next checkpoint — truncated diagnostic payloads.** While preparing the
+physical receive test, a one-byte UDS request `11` threw while rendering
+the outgoing entry. The reset decoder calls `udsH` with a missing
+subfunction. Reproduce with the decoder alone, then check truncated
+positive responses and other subfunction services. Keep malformed data
+visible without leaving pending transport state. The flow-control tests
+use a two-byte request to isolate transport behavior.

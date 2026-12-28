@@ -1170,6 +1170,92 @@ for (const issue of await page.evaluate(async () => {
   return issues;
 })) fail(where, issue);
 
+// Exercise one ISO-TP transaction across held writes and separation delays.
+where = 'ISO-TP flow control';
+await load('index.html');
+for (const issue of await page.evaluate(async () => {
+  const issues = [], sent = [];
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  window.fuzzBusReady = () => true;
+  isotpSetProtoMode('uds');
+  const rx = (data, id = isotpCfg().rxId) => isotpIngestFrame({ id, isExt:false, data });
+  const start = async (bytes = 21) => {
+    clearIsotpLog();
+    document.getElementById('isotpInput').value = '11 '.repeat(bytes).trim();
+    await isotpSend();
+    sent.length = 0;
+  };
+  let hold, failId;
+  isotpTxCan = async (data, cfg, override) => {
+    sent.push(data[0]);
+    if (hold) { const block = hold; hold = null; await block; }
+    if (data[0] === 0x30 && (override ?? cfg.txId) === failId) throw new Error('mock FC failure');
+  };
+  const cts = [0x30, 0, 0];
+  let release;
+  await start();
+  hold = new Promise(resolve => { release = resolve; });
+  rx(cts); rx(cts);
+  if (sent.length !== 1) issues.push('parallel flush during held CF');
+  rx([0x31, 0, 0]);
+  release();
+  await wait(0);
+  if (sent.length !== 1 || !isotpTimer) issues.push('WAIT failed to pause held flush');
+  rx([0x30, 1, 0]);
+  await wait(0);
+  if (sent.length !== 2 || isotpTxQueue.length !== 1) issues.push('resumed block size');
+  rx(cts);
+  await wait(0);
+  if (sent.join() !== '33,34,35' || !isotpTimer) issues.push('CF sequence or response timer');
+
+  await start();
+  rx([0x30, 0, 50]);
+  await wait(0);
+  rx(cts);
+  if (sent.length !== 1) issues.push('duplicate CTS bypassed separation');
+  rx([0x31, 0, 0]); rx(cts);
+  if (sent.length !== 1) issues.push('resume bypassed separation');
+  await wait(75);
+  if (sent.join() !== '33,34,35') issues.push('lost resume during separation');
+
+  await start();
+  rx([0x30, 0, 50]);
+  await wait(0);
+  rx([0x32, 0, 0]);
+  await wait(75);
+  if (sent.length !== 1 || isotpPendingEl || isotpTimer || isotpTxQueue.length) issues.push('overflow left work');
+
+  const ff = [0x10, 9, 0x62, 1, 2, 3, 4, 5];
+  await start(2);
+  failId = isotpCfg().txId;
+  rx(ff);
+  await wait(0);
+  if (isotpRxState || isotpPendingEl || isotpTimer ||
+      !document.getElementById('isotpLog').textContent.includes('mock FC failure'))
+    issues.push('physical FC failure left receiver waiting');
+
+  await start(2);
+  hold = new Promise(resolve => { release = resolve; });
+  rx(ff);
+  await start(2);
+  const replacement = isotpPendingEl;
+  release();
+  await wait(0);
+  if (isotpPendingEl !== replacement || !isotpTimer) issues.push('late FC failure cancelled replacement');
+
+  isotpSetProtoMode('obd');
+  await start(2);
+  failId = 0x7E0;
+  rx(ff, 0x7E8); rx(ff, 0x7E9);
+  await wait(0);
+  if (isotpRxMap.has(0x7E8) || !isotpRxMap.has(0x7E9) ||
+      !isotpPendingEl?.textContent.includes('mock FC failure')) issues.push('functional FC failure isolation');
+  rx([0x21, 6, 7, 8], 0x7E9);
+  if (isotpFuncCount !== 1) issues.push('lost healthy responder');
+  clearIsotpLog();
+  return issues;
+})) fail(where, issue);
+
 // Hold synthetic writes across timer deadlines and UI changes. Only explicit
 // releases can finish a write. No adapter, tunnel or live traffic is involved.
 where = 'periodic TX lifecycle';
