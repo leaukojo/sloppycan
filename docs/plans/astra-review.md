@@ -765,3 +765,38 @@ the address table while the fault still appeared under SA 1. Review
 how to distinguish an address conflict from a confirmed change of owner
 before associating old faults with a different ECU. Do not clear fault
 history on a repeated claim. This pass leaves address handling unchanged.
+
+## J1939 source-address reuse after `0db3a77`
+
+- Reproduced stale DM1/DM2 and PGN data after a different NAME claimed
+  the same address. A packet arriving after the change could also finish
+  a BAM started under the old identity. Address claims now follow one
+  path, comparing all eight bytes. Identical claims refresh the timestamp
+  without interrupting transfers or discarding faults.
+- A different NAME ends the affected address's current fault and PGN
+  entries. Earlier frames remain in the log. Drop pending TP, ETP and
+  Fast Packet sessions involving that address, including directed
+  recipients. Other sources continue normally. A later report starts
+  fresh. The empty view says there are no current reports.
+- Passive observation cannot establish who won a conflict. Keep the
+  latest claim visible and mark the address as having multiple NAMEs
+  until cleared. Refresh destination labels at claim and reset time,
+  including the two default addresses. Leave the input value untouched.
+  Only global, single-frame eight-byte claims from assignable addresses
+  update the identity table. No arbitration or address migration added.
+- Focused synthetic Chromium tests covered both DM types, claims differing
+  only in a field omitted from the table, malformed claims, transport
+  isolation, historical log retention, destination labels and clear.
+  A separate sweep flipped each of the 64 NAME bits after an identical
+  repeat. All 64 repeats preserved the fault and all changes invalidated
+  the old live entry. Syntax, static checks and six relay tests passed.
+  The full Chromium suite passed with unchanged goldens on the same
+  loopback runner with the favicon exception described above.
+
+**Next review — J1939 request input validation.** With `j1939TxFrame`
+replaced by a local recording callback, destination `0x20` yielded 32,
+but `0X20` yielded 0, `12oops` yielded 12, `4294967297` wrapped to 1,
+and `globalOops` selected broadcast. Check full-token and range validation
+before unsigned conversion for both address and PGN. Preserve documented
+defaults and test rejection with a mock only. This pass changed labels
+only in the request UI.

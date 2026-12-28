@@ -1292,6 +1292,76 @@ for (const issue of await page.evaluate(() => {
   return issues;
 })) fail(where, issue);
 
+where = 'J1939 address reuse';
+for (const issue of await page.evaluate(() => {
+  const issues = [];
+  const now = Date.now(), sa = 1, da = 255;
+  const a = [1,0,0,0,0,1,0,0], b = [...a];
+  b[4] = 8; // Only the function instance changes, invisible in the decoded columns.
+  const claim = (data, src = sa, dest = da) => j1939IngestFrame({
+    id:0x18EE0000 | (dest << 8) | src, isExt:true, dlc:data.length, data,
+  });
+  const report = (src, pgn) => j1939DispatchPGN(pgn, src, da, [0,255,1,2,3,4,255,255], now, false);
+  const begin = src => {
+    const addr = {sa:src, da};
+    j1939TpIngestCM(addr, [0x20,10,0,2,255,0xCA,0xFE,0], now);
+    j1939TpIngestDT(addr, [1,0,255,1,2,3,4,5], now);
+    isoEtpIngestCM(addr, [0x14,9,0,0,0,0,0xF0,0], now);
+    n2kFastPacketIngest(129029, src, da, [0,9,1,2,3,4,5,6], now);
+  };
+  j1939Clear();
+  claim(a);
+  report(sa, 0xFECA);
+  report(sa, 0xFECB);
+  report(2, 0xFECA);
+  begin(sa); begin(2);
+  const directed = {sa:3, da:sa};
+  j1939TpIngestCM(directed, [0x10,10,0,2,2,0xCA,0xFE,0], now);
+  isoEtpIngestCM(directed, [0x14,9,0,0,0,0,0xF0,0], now);
+  j1939RenderDM();
+  const faults = document.getElementById('j1939-dm');
+  const original = j1939DmMap.get(sa);
+  claim([...a]); claim(b.slice(0,7)); claim(b, sa, 3); claim(b, 254); claim(b, 255);
+  j1939DispatchPGN(0xEE00, sa, da, b, now, true);
+  j1939DispatchPGN(0xEE00, sa, da, [...b,0], now, true);
+  if (j1939AddrMap.size !== 1 || j1939AddrMap.get(sa)?.data.join() !== a.join() || j1939DmMap.get(sa) !== original ||
+      j1939TpSessions.size !== 3 || isoEtpSessions.size !== 3 || n2kFastPacket.size !== 2)
+    issues.push('repeated or malformed claim disturbed identity');
+  claim(b);
+  const list = document.getElementById('j1939ReqDaList');
+  if (!list.textContent.includes('Multiple NAMEs')) issues.push('stale destination option');
+  j1939RenderAddr();
+  if (!document.getElementById('j1939-addr').textContent.includes('latest claim shown'))
+    issues.push('claim conflict hidden');
+  j1939RenderDM();
+  j1939RenderPGN();
+  if (j1939DmMap.has(sa) || !j1939DmMap.has(2) || faults.querySelectorAll('a').length !== 1 ||
+      [...j1939PgnMap.values()].some(e => e.sa === sa) || !j1939Log.some(e => e.sa === sa && e.pgn === 0xFECA))
+    issues.push('stale live data or lost history after NAME change');
+  j1939TpIngestDT({sa,da}, [2,6,7,8], now);
+  if (j1939DmMap.has(sa) || j1939TpSessions.size !== 1 || isoEtpSessions.size !== 1 || n2kFastPacket.size !== 1)
+    issues.push('mixed transport sessions across claim');
+  j1939TpIngestDT({sa:2,da}, [2,6,7,8], now);
+  if (j1939DmMap.get(2)?.dm1.dtcs.length !== 2) issues.push('unrelated transfer lost');
+  report(sa, 0xFECA);
+  claim([...b]);
+  j1939RenderDM();
+  if (!faults.firstChild.textContent.includes('Multiple NAMEs') || j1939DmMap.get(sa)?.dm2 ||
+      j1939PgnMap.get('65226:1')?.count !== 1) issues.push('ambiguous owner or old report revived');
+  j1939DispatchPGN(0xEE00, sa, da, a, now, false);
+  if (j1939DmMap.has(sa)) issues.push('dispatch bypassed claim handling');
+  claim(a, 0); claim(b, 0);
+  if (!list.textContent.includes('0x00 Multiple NAMEs')) issues.push('static address masked conflict');
+  j1939Clear();
+  if (list.options.length !== 3 || list.textContent.includes('Multiple NAMEs')) issues.push('stale destinations after reset');
+  claim(a);
+  report(sa, 0xFECA);
+  j1939RenderDM();
+  if (faults.textContent.includes('Multiple NAMEs')) issues.push('conflict survived reset');
+  j1939Clear();
+  return issues;
+})) fail(where, issue);
+
 where = 'J1939 fault report validity';
 for (const issue of await page.evaluate(() => {
   const issues = [];
@@ -1358,7 +1428,7 @@ for (const issue of await page.evaluate(() => {
   if (!block('dm2').querySelector('a') || area.textContent.includes('Malformed')) issues.push('six-byte report rejected');
   j1939Clear();
   j1939RenderDM();
-  if (!area.textContent.includes('No DM1/DM2 yet')) issues.push('stale DM state after clear');
+  if (!area.textContent.includes('No current DM1/DM2 reports')) issues.push('stale DM state after clear');
   return issues;
 })) fail(where, issue);
 

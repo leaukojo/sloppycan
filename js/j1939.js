@@ -175,7 +175,7 @@ function n2kFastPacketIngest(pgn, sa, da, data, ts) {
     // seen-set (not a running byte count) so a duplicated/retransmitted frame can't over-count and
     // trip completion with a gap still present.
     const frames = total <= 6 ? 1 : 1 + Math.ceil((total - 6) / 7);
-    const sess = { total, bytes, frames, seen: new Set([0]), ts };
+    const sess = { sa, da, total, bytes, frames, seen: new Set([0]), ts };
     n2kFastPacket.set(key, sess);
     // A short Fast Packet (total ≤ 6) is fully carried by the first frame - dispatch now, else it
     // would sit until evicted as stale and never decode.
@@ -222,6 +222,7 @@ const J1939_PGN_ROWS = 500;
 
 function j1939SaLabel(sa) {
   const c = j1939AddrMap.get(sa);
+  if (c?.conflict) return 'Multiple NAMEs observed';
   if (c) {
     // An ISO 11783 implement is identified by its DEVICE CLASS (NAME bits 49-55 under the
     // agriculture industry group; class 1 is the tractor itself): its function, 132 "Machine
@@ -367,18 +368,37 @@ function isoEtpIngestDT(parsed, data, ts) {
   }
 }
 
-// ── PGN Dispatch ──────────────────────────────────────────────────────────────
-function j1939DispatchPGN(pgn, sa, da, data, ts, fromTP) {
-  const pgnKey = `${pgn}:${sa}`;
-
-  // Handle Address Claim if dispatched here
-  if (pgn === 0xEE00) {
-    const name = j1939DecodeName(data);
-    if (name) {
-      j1939AddrMap.set(sa, { sa, ts, data: Array.from(data), ...name });
-      j1939Dirty = true;
+// A passive capture can see competing claims without seeing their resolution.
+// Compare the entire NAME, including bits omitted from the address table.
+function j1939ObserveClaim(sa, da, data, ts) {
+  if (da !== 0xFF || sa >= 0xFE || data.length !== 8) return;
+  const old = j1939AddrMap.get(sa);
+  if (old && old.data.every((byte, i) => byte === data[i])) {
+    old.ts = ts;
+    j1939Dirty = true;
+    return;
+  }
+  if (old) {
+    // Keep the frame log, but never relabel earlier live values or splice
+    // packets from different senders (or different directed recipients).
+    j1939DmMap.delete(sa);
+    for (const [key, e] of j1939PgnMap) if (e.sa === sa) j1939PgnMap.delete(key);
+    for (const sessions of [j1939TpSessions, isoEtpSessions, n2kFastPacket]) {
+      for (const [key, e] of sessions) if (e.sa === sa || e.da === sa) sessions.delete(key);
     }
   }
+  j1939AddrMap.set(sa, { sa, ts, data: Array.from(data), ...j1939DecodeName(data), conflict: !!old });
+  j1939UpdateDaList();
+  j1939Dirty = true;
+}
+
+// ── PGN Dispatch ──────────────────────────────────────────────────────────────
+function j1939DispatchPGN(pgn, sa, da, data, ts, fromTP) {
+  if (pgn === J1939_CLAIM_PGN) {
+    if (!fromTP) j1939ObserveClaim(sa, da, data, ts);
+    return;
+  }
+  const pgnKey = `${pgn}:${sa}`;
 
   // Handle DM1/DM2
   if (pgn === 0xFECA || pgn === 0xFECB) {
@@ -424,16 +444,6 @@ function j1939IngestFrame(frame) {
   const { pgn, sa, da } = parsed;
   const data = frame.data;
   const ts   = Date.now();
-
-  // Address Claim: PGN 0xEE00 (PDU1: PF=0xEE, sent to the global DA 0xFF with the SA's NAME) - shared by all modes
-  if (pgn === 0xEE00) {
-    const name = j1939DecodeName(data);
-    if (name) {
-      j1939AddrMap.set(sa, { sa, ts, data: Array.from(data), ...name });
-      j1939Dirty = true;
-    }
-    return;
-  }
 
   // A request (59904) is handed to the request server, which may answer it. Deliberately BEFORE
   // the per-mode branches and deliberately not an early return: the Mode dropdown picks how
@@ -870,6 +880,7 @@ window.j1939ProtoClick = j1939ProtoClick;
 function j1939Clear() {
   j1939PgnMap.clear();
   j1939AddrMap.clear();
+  j1939UpdateDaList();
   j1939DmMap.clear();
   j1939Log = [];
   j1939TpSessions.clear();
@@ -1006,7 +1017,7 @@ function j1939RenderDM() {
   const el = document.getElementById('j1939-dm');
   if (!j1939DmMap.size) {
     el._dmSecs = null;
-    window.setHtmlIfChanged(el, '<div class="empty" title="DM1 = active faults, DM2 = previously active">No DM1/DM2 yet.</div>');
+    window.setHtmlIfChanged(el, '<div class="empty" title="DM1 = active faults, DM2 = previously active">No current DM1/DM2 reports.</div>');
     return;
   }
   if (!el._dmSecs) { el.innerHTML = el._html = ''; el._dmSecs = new Map(); }
@@ -1075,29 +1086,19 @@ function j1939RenderDM() {
 function j1939UpdateDaList() {
   const dl = document.getElementById('j1939ReqDaList');
   if (!dl) return;
-  const staticOpts = [
-    { val: '255', label: 'every ECU (global / 0xFF)' },
-    { val: '0x00', label: '0x00 Engine #1' },
-    { val: '0xF0', label: '0xF0 Tractor ECU' },
-  ];
-  const seen = new Set(['255', '0', '0x00', '240', '0xF0', '0xf0']);
-  const dynamicOpts = [];
-  if (typeof j1939AddrMap !== 'undefined' && j1939AddrMap.size) {
-    for (const [sa, info] of j1939AddrMap.entries()) {
-      const saHex = '0x' + j1939H(sa);
-      if (seen.has(String(sa)) || seen.has(saHex) || seen.has(saHex.toLowerCase())) continue;
-      seen.add(String(sa));
-      seen.add(saHex);
-      const name = info.fnName || j1939SaLabel(sa) || 'ECU';
-      dynamicOpts.push({ val: saHex, label: `${saHex} ${name}` });
-    }
+  const labels = new Map([[0, 'Engine #1'], [0xF0, 'Tractor ECU']]);
+  for (const [sa, info] of j1939AddrMap) {
+    labels.set(sa, info.conflict ? j1939SaLabel(sa) : info.fnName || j1939SaLabel(sa));
   }
-  dl.innerHTML = [...staticOpts, ...dynamicOpts].map(o => `<option value="${o.val}">${o.label}</option>`).join('');
+  dl.innerHTML = '<option value="255">every ECU (global / 0xFF)</option>' +
+    [...labels].map(([sa, label]) => {
+      const hex = '0x' + j1939H(sa);
+      return `<option value="${hex}">${hex} ${label}</option>`;
+    }).join('');
 }
 
 // Address Claim - SA → device identity table
 function j1939RenderAddr() {
-  j1939UpdateDaList();
   const el = document.getElementById('j1939-addr');
   window.renderKeyedTable(el, {
     tableClass: 'j1939-tbl',
@@ -1107,7 +1108,7 @@ function j1939RenderAddr() {
   </tr>`,
     emptyHtml: '<div class="empty" title="PGN 0xEE00: devices broadcast their identity when joining the bus">No address claims yet.</div>',
   }, [...j1939AddrMap.values()].sort((a,b)=>a.sa-b.sa), e => e.sa, e => ({ cells: [
-    { cls: 'j-pgn', html: `0x${j1939H(e.sa)}` },
+    { cls: 'j-pgn', html: `0x${j1939H(e.sa)}` + (e.conflict ? '<br>Multiple NAMEs · latest claim shown' : '') },
     { cls: 'j-name', html: j1939ProtoMode === 'nmea2000'
       ? `${NMEA_DEVICE_CLASS[e.devClass] || ('Class ' + e.devClass)} <span style="color:var(--text2)">/ Fn ${e.fn}</span>`
       : j1939ProtoMode === 'iso11783'
