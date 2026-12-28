@@ -15,6 +15,7 @@ let fuzzRunning = false;
 let fuzzTimer = null;
 let fuzzCount = 0;
 let fuzzBusy = false;
+let fuzzRun = null;
 const FUZZ_MAX_FAILS = 5;   // auto-stop after this many consecutive TX failures (e.g. adapter unplugged)
 const FUZZ_BURST_MAX = 500; // frames per tick; mirrored in #fuzzBurst's max
 let fzFailStreak = 0;
@@ -220,19 +221,20 @@ function fuzzNextPayload(dlc) {
 
 // ── Run loop ──
 async function fuzzTick() {
-  if (fuzzBusy) return;
+  if (!fuzzRunning || fuzzBusy) return;
+  const { signal } = fuzzRun;
   // Gate on full TX-readiness (open bus AND not listen-only), not just bus-ready, so toggling
   // listen-only mid-run halts immediately instead of waiting for FUZZ_MAX_FAILS write failures.
   if (!fuzzTxReady()) { fuzzStop(); return; }
   fuzzBusy = true;
   try {
     for (let b = 0; b < fuzzCfg.burst; b++) {
-      if (!fuzzRunning) break;  // Stop lands mid-burst, not after it
       const id = fuzzNextId();
       if (id === null) continue; // observed mode with empty list
       const dlc = fuzzNextDlc();
       const bytes = fuzzNextPayload(dlc);
-      const ok = await window.fuzzTxFrame(id, fuzzCfg.isExt, dlc, bytes);
+      const ok = await window.fuzzTxFrame(id, fuzzCfg.isExt, dlc, bytes, null, signal);
+      if (signal.aborted) return; // a restart owns its own counters and burst
       if (ok) { fuzzCount++; fzFailStreak = 0; }
       else if (++fzFailStreak >= FUZZ_MAX_FAILS) {
         if (window.log) window.log(`Fuzzer stopped: ${FUZZ_MAX_FAILS} consecutive TX failures`, 'err');
@@ -241,7 +243,7 @@ async function fuzzTick() {
       }
     }
   } finally {
-    fuzzBusy = false;
+    if (!signal.aborted) fuzzBusy = false;
   }
   fuzzUpdateIndicator();
 }
@@ -254,6 +256,7 @@ function fuzzToggleRun() {
   fuzzCount = 0;
   fzIdCur = fzObsCur = fzDlcCur = fzSeqBits = fzSweepCur = fzFailStreak = 0;
   fzByteInc = [0,0,0,0,0,0,0,0];
+  fuzzRun = new AbortController();
   fuzzRunning = true;
   fuzzTimer = setInterval(fuzzTick, fuzzCfg.gap);
   if (window.txAutoExpand) window.txAutoExpand();
@@ -271,6 +274,9 @@ function fuzzGapCommit() {
 
 function fuzzStop() {
   if (fuzzTimer) { clearInterval(fuzzTimer); fuzzTimer = null; }
+  fuzzRun?.abort();
+  fuzzRun = null;
+  fuzzBusy = false;
   fuzzRunning = false;
   fuzzUpdateIndicator();
 }

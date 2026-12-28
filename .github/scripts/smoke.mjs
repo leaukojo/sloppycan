@@ -1170,6 +1170,185 @@ for (const issue of await page.evaluate(async () => {
   return issues;
 })) fail(where, issue);
 
+// Hold synthetic writes across timer deadlines and UI changes. Only explicit
+// releases can finish a write. No adapter, tunnel or live traffic is involved.
+where = 'periodic TX lifecycle';
+await load('index.html');
+for (const issue of await page.evaluate(async () => {
+  const issues = [], held = [];
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  window.fuzzBusReady = () => true;
+  const originalWrite = txTransmitRaw;
+  txTransmitRaw = frame => new Promise((resolve, reject) => held.push({frame, resolve, reject}));
+  const drain = async () => {
+    held.splice(0).forEach(w => w.resolve());
+    await wait(0);
+  };
+  const row = () => {
+    addTxMessage();
+    const m = txMessages.at(-1);
+    txSetPeriod(m.seq, 20);
+    txSetEnabled(m.seq, true);
+    return m;
+  };
+  for (const action of ['enable', 'restart', 'resume', 'edit']) {
+    const m = row();
+    if (held.length !== 1) issues.push(action + ' missing immediate send');
+    if (action === 'restart') {
+      txSetEnabled(m.seq, false);
+      txSetEnabled(m.seq, true);
+    } else if (action === 'resume') {
+      toggleTxSuspend();
+      toggleTxSuspend();
+    } else if (action === 'edit') {
+      txSetPeriod(m.seq, 40);
+      if (m.enabled) issues.push('period edit left row armed');
+      txSetEnabled(m.seq, true);
+    }
+    await wait(70);
+    if (held.length !== 1 || m.timer) issues.push(action + ' overlapped held write');
+    await drain();
+    if (action === 'restart' || action === 'edit') {
+      if (held.length !== 1) issues.push(action + ' lost deferred first send');
+      await drain();
+    }
+    if (!m.timer || held.length) issues.push(action + ' did not arm after completion');
+    await wait(70);
+    if (held.length !== 1) issues.push(action + ' expected one periodic write');
+    txSetEnabled(m.seq, false);
+    held.splice(0).forEach(w => w.reject(new Error('mock stall')));
+    await wait(0);
+    if (m.timer || document.getElementById('txstat-' + m.seq).textContent.trim() !== 'OFF')
+      issues.push(action + ' stale failure changed disabled row');
+    removeTxMessage(m.seq);
+  }
+
+  const a = row(), b = row();
+  if (held.length !== 2) issues.push('different rows blocked each other');
+  txSetEnabled(a.seq, false);
+  txSetEnabled(a.seq, true);
+  removeTxMessage(a.seq);
+  applySettings(defaultWorkspaceData());
+  await drain();
+  await wait(50);
+  if (held.length || a.timer || b.timer) issues.push('removed or replaced rows restarted');
+
+  const invalid = row();
+  txSetPeriod(invalid.seq, 2147483648);
+  const enable = document.querySelector('.tx-row[data-seq="' + invalid.seq + '"] input[title]');
+  if (!enable.disabled) issues.push('overflowing timer period allowed');
+  txSetEnabled(invalid.seq, true);
+  if (invalid.enabled) issues.push('armed overflowing timer period');
+  txSetEnabled(invalid.seq, false);
+  await drain();
+
+  // A stopped producer must not send after a shared queue becomes free.
+  const mockWrite = txTransmitRaw;
+  txTransmitRaw = originalWrite;
+  connMode = 'serial';
+  let writes = 0, unlock;
+  usbSerDev = { transferOut: async () => { writes++; } };
+  serialWriteChain = new Promise(resolve => { unlock = resolve; });
+  const queued = row();
+  txSetEnabled(queued.seq, false);
+  unlock();
+  await serialWriteChain;
+  if (writes) issues.push('disabled row wrote from serial queue');
+  isotpSetProtoMode('obd');
+  serialWriteChain = new Promise(resolve => { unlock = resolve; });
+  obdProbeStart(); obdPump(); clearIsotpLog();
+  obdProbeStart(); obdPump(); isotpSetProtoMode('uds');
+  isotpSetProtoMode('obd');
+  obdWatchToggle(12, true); obdWatchStart(); obdPump(); obdWatchStop();
+  unlock();
+  await serialWriteChain;
+  if (writes) issues.push('cancelled OBD poll wrote from serial queue');
+  await txSendOne(queued);
+  if (writes !== 1) issues.push('serial queue blocked after cancellation');
+  // Manual ISO-TP sends share the serial queue. A cancelled flush must
+  // recheck ownership after STmin, before shifting the next request's CF.
+  isotpSetProtoMode('uds');
+  const send = bytes => {
+    document.getElementById('isotpInput').value = bytes;
+    return isotpSend();
+  };
+  serialWriteChain = new Promise(resolve => { unlock = resolve; });
+  const manual = send('22 F1 90');
+  clearIsotpLog();
+  unlock();
+  await manual;
+  if (writes !== 1) issues.push('cleared manual request escaped serial queue');
+  await send('01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E');
+  isotpIngestFrame({ id:isotpCfg().rxId, isExt:false, data:[0x30, 0, 75] });
+  await wait(0);
+  if (writes !== 3 || isotpTxQueue.length !== 1) issues.push('first flow control did not start flush');
+  await send('11 12 13 14 15 16 17 18 19');
+  await wait(110);
+  if (writes !== 4 || isotpTxQueue.length !== 1) issues.push('old flush consumed replacement queue');
+  isotpIngestFrame({ id:isotpCfg().rxId, isExt:false, data:[0x30, 0, 0] });
+  await wait(0);
+  if (writes !== 5 || isotpTxQueue.length) issues.push('replacement flow control did not finish flush');
+  clearIsotpLog();
+  txTransmitRaw = mockWrite;
+  usbSerDev = null;
+
+  window.confirm = () => true;
+  fuzzCfg.gap = 60000;
+  const lock = window.withTxLock(() => new Promise(resolve => { unlock = resolve; }));
+  await wait(0);
+  fuzzToggleRun();
+  const queuedBurst = fuzzTick();
+  fuzzStop();
+  unlock();
+  await lock;
+  await wait(0);
+  if (held.length) issues.push('stopped burst wrote from shared queue');
+  await drain();
+  await queuedBurst;
+
+  // Stop and restart while the old burst still owns its first write.
+  fuzzCfg.burst = 2;
+  let release, calls = 0;
+  window.fuzzTxFrame = async () => ++calls === 1 ? new Promise(resolve => { release = resolve; }) : true;
+  fuzzToggleRun();
+  const old = fuzzTick();
+  fuzzStop();
+  fuzzToggleRun();
+  release(true);
+  await old;
+  if (calls !== 1 || fuzzCount) issues.push('old burst continued in replacement run');
+  await fuzzTick();
+  if (calls !== 3 || fuzzCount !== 2) issues.push('replacement burst count');
+  fuzzStop();
+
+  const lost = row();
+  window.fuzzBusReady = () => false;
+  await drain();
+  await wait(50);
+  if (lost.enabled || lost.timer) issues.push('row stayed armed on readiness loss');
+  txSetEnabled(lost.seq, false);
+  txSetEnabled(lost.seq, true);
+  window.fuzzBusReady = () => true;
+  await wait(50);
+  if (lost.enabled || held.length) issues.push('offline enable sent after readiness returned');
+  txSetEnabled(lost.seq, false);
+  await drain();
+
+  const last = row();
+  let close;
+  connMode = 'gsusb';
+  usbSerDev = { close: async () => {} };
+  gsSetMode = () => new Promise(resolve => { close = resolve; });
+  const closing = disconnectSerial();
+  await drain();
+  await wait(50);
+  if (held.length || last.enabled || last.timer) issues.push('scheduler active during disconnect');
+  close();
+  await closing;
+  await drain();
+  return issues;
+})) fail(where, issue);
+
 // Drive the real poller synchronously with synthetic replies and no transport.
 where = 'OBD poll lifecycle';
 await load('index.html');

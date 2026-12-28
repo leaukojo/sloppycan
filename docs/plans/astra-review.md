@@ -534,3 +534,45 @@ write. After 90 ms two writes had started before either resolved.
 single awaited loop from the first send, including disable/re-enable,
 Suspend/Resume and changing the period during a held write. Fuzzer
 Stop/restart during a burst still needs reproduction.
+
+## Periodic TX and queued writes after `c8d56c6`
+
+The first held-write regression failed 15 checks, including overlapping
+sends after Enable, disable/re-enable, Suspend/Resume and a period edit.
+Holding the serial writer and shared module lock exposed two more failures.
+A disabled row and a stopped burst both wrote when their queues reopened.
+
+- **Scheduler** — Run the immediate send through the same awaited loop as
+  subsequent sends. A re-enabled row waits for its own outstanding write.
+  Resume waits one period after that write settles. Editing still disables
+  the row. A stale failure cannot turn OFF into ERR. Separate rows remain
+  independent, and Send once stays an explicit manual action.
+- **Readiness and timing** — A disconnected row could start transmitting
+  when readiness returned. Require readiness to arm, disarm when a tick
+  finds the bus unavailable and stop before awaiting adapter close. Reject
+  periods outside the control's 10–60000 ms range. Previously 2147483648
+  passed validation and exceeded the browser's signed timer range.
+- **Burst cancellation** — A Stop/restart during the first held frame of a
+  two-frame burst let the old loop count and send into the replacement run.
+  Check the run's cancellation signal at the shared lock, at the serial
+  writer and on completion. A write already handed to an adapter can still
+  complete. Its success remains part of the original connection's capture.
+- **Diagnostics** — The prior OBD fix stopped future pump ticks, but a
+  probe already waiting in the serial queue still wrote 01 00 after Clear
+  or a protocol switch. A cleared manual request escaped too. Scope queued
+  ISO-TP writes to their transaction. Also recheck ownership after each
+  separation delay. During a 75 ms gap, replacing a 14-byte request with
+  a 9-byte request let the old loop send the new consecutive frame before
+  its own flow control. The regression now requires a second CTS.
+
+Coverage uses synthetic frames, held promises, mock adapters and loopback
+Chromium only. No live device or tunnel. Syntax and static checks, the
+focused browser regression and six relay tests passed.
+The full Chromium suite passed with unchanged goldens via the same local
+HTTP runner and favicon exception as the previous pass.
+
+**Next review — ISO-TP flow control within one transaction.** Check a
+second CTS while the first consecutive frame is held or sleeping, WAIT and
+overflow during that gap, and a failed flow-control write during receive.
+The replacement test above covers different transactions. It does not
+establish whether simultaneous flushes within one transaction are possible.

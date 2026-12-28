@@ -190,9 +190,13 @@ function checkSerialGeneration(generation) {
 // returned promise. CONTRACT: a caller that fires sendCommand() un-awaited (e.g. a telemetry burst)
 // MUST attach its own `.catch()`, or a write failure (port closed mid-burst) surfaces as an
 // unhandled rejection. Current un-awaited callers all await inside try/catch or `.catch()` already.
-function sendCommand(cmd) {
+function sendCommand(cmd, signal) {
   const generation = serialGeneration;
-  const p = serialWriteChain.then(() => sendCommandRaw(cmd, generation));
+  const p = serialWriteChain.then(() => {
+    // A scheduler row or burst can stop while waiting for another writer.
+    signal?.throwIfAborted();
+    return sendCommandRaw(cmd, generation);
+  });
   serialWriteChain = p.catch(() => {});
   return p;
 }

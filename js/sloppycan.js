@@ -291,7 +291,7 @@ function addTxMessage() {
 
 function removeTxMessage(seq) {
   const msg = txMessages.find(m => m.seq === seq);
-  if (msg) { msg.enabled = false; txCancel(msg); }   // also stops a send already in flight
+  if (msg) { msg.enabled = false; txCancel(msg); }   // cancel queued work and prevent rearming
   txMessages = txMessages.filter(m => m.seq !== seq);
   renderTxRows();
   scheduleSave();
@@ -327,10 +327,10 @@ function renderTxRows() {
         oninput="txSyncField(${msg.seq},'data',this.value)"
         class="${!msg.rtr && !txValidateData(msg) ? 'tx-data-invalid' : ''}"
         ${msg.rtr ? 'disabled' : ''}>
-      <input type="number" style="width:64px;${msg.period < 10 ? 'border-color:var(--red);background:#f8717115;' : ''}" min="10" max="60000" step="10"
-        value="${escHtml(String(msg.period))}" onchange="txSetPeriod(${msg.seq}, parseInt(this.value))">
+      <input type="number" style="width:64px;${!txValidPeriod(msg) ? 'border-color:var(--red);background:#f8717115;' : ''}" min="10" max="60000" step="10"
+        value="${escHtml(String(msg.period))}" onchange="txSetPeriod(${msg.seq}, this.valueAsNumber)">
       <input type="checkbox" title="Enable - send periodically" ${msg.enabled ? 'checked' : ''}
-        ${!txValidateData(msg) || msg.period < 10 ? 'disabled' : ''}
+        ${!txValidateData(msg) || !txValidPeriod(msg) ? 'disabled' : ''}
         onchange="txSetEnabled(${msg.seq}, this.checked)">
       <button class="btn" id="txonce-${msg.seq}" style="padding:0 8px;font-size:var(--fs-s);"
         onclick="txSendOnce(this,${msg.seq})" title="Send once" ${!txValidateData(msg) ? 'disabled' : ''}>
@@ -405,7 +405,7 @@ function txSyncField(seq, field, val) {
     const enableCb = document.querySelector(`.tx-row[data-seq="${seq}"] input[type=checkbox][title]`);
     const valid = txValidateData(msg);
     if (input) input.classList.toggle('tx-data-invalid', !valid);
-    if (enableCb) enableCb.disabled = !valid || msg.period < 10;
+    if (enableCb) enableCb.disabled = !valid || !txValidPeriod(msg);
     const onceBtn = document.getElementById(`txonce-${seq}`);
     if (onceBtn) onceBtn.disabled = !valid;
     if (!valid && msg.enabled) {
@@ -422,7 +422,7 @@ function txSyncField(seq, field, val) {
       dataInput.classList.toggle('tx-data-invalid', !val && !txValidateData(msg));
     }
     const enableCb = document.querySelector(`.tx-row[data-seq="${seq}"] input[type=checkbox][title]`);
-    if (enableCb) enableCb.disabled = !txValidateData(msg) || msg.period < 10;
+    if (enableCb) enableCb.disabled = !txValidateData(msg) || !txValidPeriod(msg);
     const onceBtn = document.getElementById(`txonce-${seq}`);
     if (onceBtn) onceBtn.disabled = !txValidateData(msg);
     const el = document.getElementById(`txstat-${seq}`);
@@ -455,13 +455,17 @@ function txSetDlc(seq, dlc) {
   renderTxRows();
 }
 
+function txValidPeriod(msg) {
+  return Number.isInteger(msg.period) && msg.period >= 10 && msg.period <= 60000;
+}
+
 function txSetPeriod(seq, ms) {
   const msg = txMessages.find(m => m.seq === seq);
   if (!msg) return;
   txAutoDisable(seq); // editing the period disables the message until re-enabled
   msg.period = ms || 0;
   // Update period input border and enable checkbox in-place (no full re-render)
-  const valid = msg.period >= 10;
+  const valid = txValidPeriod(msg);
   const periodInput = document.querySelector(`.tx-row[data-seq="${seq}"] input[type=number]`);
   if (periodInput) {
     periodInput.style.borderColor = valid ? '' : 'var(--red)';
@@ -474,7 +478,8 @@ function txSetPeriod(seq, ms) {
 function txSetEnabled(seq, enabled) {
   const msg = txMessages.find(m => m.seq === seq);
   if (!msg) return;
-  if (enabled && (!txValidateData(msg) || document.getElementById('listenOnly').checked)) {
+  if (enabled && (!txValidateData(msg) || !txValidPeriod(msg) || !window.txReady())) {
+    if (!window.txReady()) txUnavailable(msg);
     const cb = document.querySelector(`.tx-row[data-seq="${seq}"] input[type=checkbox][title]`);
     if (cb) cb.checked = false;
     return;
@@ -482,8 +487,7 @@ function txSetEnabled(seq, enabled) {
   msg.enabled = enabled;
   if (enabled) txAutoExpand();
   if (enabled && !txSuspended) {
-    txSendOne(msg);   // immediate first send
-    txArm(msg);       // then a self-rescheduling loop
+    txArm(msg, true);
   } else {
     txCancel(msg);
   }
@@ -495,26 +499,29 @@ function txSetEnabled(seq, enabled) {
   updateTxIndicator();
 }
 
-// Arm a TX message's periodic send as a self-rescheduling timeout: the next send is queued only
-// AFTER the current one resolves, so on a slow/stalled bus (write latency > period) sends can't
-// pile up in the serialized write queue the way setInterval-over-an-async-callback would. Cancel
-// with txCancel(msg). msg.timer is null while a send is in flight, so clearing it alone cannot
-// stop that loop; the generation counter does - each arm and each cancel bumps it, and a tick
-// re-arms only if it is still the current generation. A disable -> enable (or suspend -> resume)
-// landing during the await therefore leaves exactly one loop.
+// Abort work still queued for this run. A write already handed to the
+// adapter must settle before another periodic send on this row can start.
 function txCancel(msg) {
   clearTimeout(msg.timer); msg.timer = null;
-  msg.gen = (msg.gen || 0) + 1;
+  msg.run?.abort();
+  msg.run = null;
 }
-function txArm(msg) {
-  const gen = msg.gen = (msg.gen || 0) + 1;
+async function txArm(msg, immediate = false) {
+  txCancel(msg);
+  msg.run = new AbortController();
+  const { signal } = msg.run;
   const tick = async () => {
-    if (gen !== msg.gen) return;
-    msg.timer = null;                 // this firing consumed the handle
-    await txSendOne(msg);
-    if (gen === msg.gen && msg.enabled && !txSuspended) msg.timer = setTimeout(tick, msg.period);
+    if (signal.aborted) return;
+    msg.timer = null;
+    const write = msg.pending = txSendOne(msg, signal);
+    await write;
+    if (msg.pending === write) msg.pending = null;
+    if (!signal.aborted) msg.timer = setTimeout(tick, msg.period);
   };
-  msg.timer = setTimeout(tick, msg.period);
+  if (msg.pending) await msg.pending;
+  if (signal.aborted) return;
+  if (immediate) tick(); // enable sends immediately, Resume waits one period
+  else msg.timer = setTimeout(tick, msg.period);
 }
 
 // Throttled TX-error log: a persistently failing bus (adapter unplugged) would otherwise show only a
@@ -527,7 +534,7 @@ function logTxErr(e) {
 
 // Raw wire-send only - no dump/frames-map recording. Shared by recorded sends and window.canForward.
 // Takes a frame { id, isExt, isRtr, dlc, data: [bytes] }; the encoders are can-link.js's.
-async function txTransmitRaw(f) {
+async function txTransmitRaw(f, signal) {
   if (connMode === 'gsusb') {
     // Not queued like the SLCAN branch: one transferOut is one whole binary frame, so overlapping
     // un-awaited sends (canForward bursts) cannot interleave bytes. withTxLock is not for this - it
@@ -535,7 +542,7 @@ async function txTransmitRaw(f) {
     if (!usbSerDev) throw new Error('gs_usb disconnected');
     const r = await usbSerDev.transferOut(usbSerOut, gsUsbPackFrame(f.id, f.isExt, f.isRtr, f.dlc, f.data));
     if (r && r.status !== 'ok') throw new Error(`gs_usb TX ${r.status}`);
-  } else await sendCommand(slcanEncode(f.id, f.isExt, f.isRtr, f.dlc, f.data));
+  } else await sendCommand(slcanEncode(f.id, f.isExt, f.isRtr, f.dlc, f.data), signal);
 }
 
 // The ID List costs ~45 µs per row per render (measured: 2,000 IDs ≈ 90 ms of every 100 ms tick,
@@ -555,9 +562,9 @@ function framesMakeRoom() {
 
 // Send and record the same snapshot. A failed write or a late completion from a
 // previous connection must never appear as successful TX in the current capture.
-async function sendAndRecordTx(frame) {
+async function sendAndRecordTx(frame, signal) {
   const generation = txLockGeneration;
-  await txTransmitRaw(frame);
+  await txTransmitRaw(frame, signal);
   if (generation !== txLockGeneration) throw new Error('Connection changed during TX');
   return recordTxFrame(frame.id, frame.isExt, frame.isRtr, frame.dlc, frame.data);
 }
@@ -583,23 +590,25 @@ function recordTxFrame(id, isExt, isRtr, dlc, data) {
   return entry.seq;
 }
 
-async function txSendOne(msg) {
-  if (!window.txReady()) {
-    const el = document.getElementById(`txstat-${msg.seq}`);
-    if (el) { el.textContent = window.fuzzBusReady() ? 'LISTEN ONLY' : 'NO BUS'; el.className = 'tx-status error'; }
-    return;
-  }
+function txUnavailable(msg) {
+  txAutoDisable(msg.seq);
+  const el = document.getElementById(`txstat-${msg.seq}`);
+  if (el) { el.textContent = window.fuzzBusReady() ? 'LISTEN ONLY' : 'NO BUS'; el.className = 'tx-status error'; }
+}
+
+async function txSendOne(msg, signal) {
+  if (!window.txReady()) { txUnavailable(msg); return; }
   try {
     const id = parseInt(msg.id, 16);
     const dataBytes = txDataBytes(msg);
     const mirror = { id, isExt: msg.ext, isRtr: msg.rtr, dlc: msg.dlc, data: dataBytes };
-    await sendAndRecordTx(mirror);
+    await sendAndRecordTx(mirror, signal);
     // Mirror the transmitted frame into the RAMN decoder and the Carlito uplink decoders, as an
     // RX frame would, so a frame sent by hand drives the game exactly as one on the wire does.
     // Carlito picks it up via ramnGetState / its uplink sources next tick.
     if (window.ramnIngestFrame) ramnIngestFrame(mirror);
     if (window.carlitoUplinkIngestFrame) carlitoUplinkIngestFrame(mirror);
-    if (msg.enabled) {
+    if (msg.enabled && !signal?.aborted) {
       const el = document.getElementById(`txstat-${msg.seq}`);
       if (el) {
         el.textContent = txSuspended ? 'Paused' : 'ON';
@@ -607,6 +616,7 @@ async function txSendOne(msg) {
       }
     }
   } catch(e) {
+    if (signal?.aborted) return;
     logTxErr(e);
     const el = document.getElementById(`txstat-${msg.seq}`);
     if (el) { el.textContent = 'ERR'; el.className = 'tx-status error'; }
@@ -732,16 +742,16 @@ window.withTxLock = (fn) => {
 
 // Active protocol logs can request the exact recorded sequence without changing
 // the boolean result used by the fuzzer. Each send owns its own output object.
-window.fuzzTxFrame = (id, isExt, dlc, bytes, capture) => window.withTxLock(async () => {
-  if (!window.txReady()) return false;
+window.fuzzTxFrame = (id, isExt, dlc, bytes, capture, signal) => window.withTxLock(async () => {
+  if (signal?.aborted || !window.txReady()) return false;
   try {
     const mirror = { id, isExt, isRtr: false, dlc, data: [...bytes] };
-    const seq = await sendAndRecordTx(mirror);
+    const seq = await sendAndRecordTx(mirror, signal);
     if (capture) capture.dumpSeq = seq;
     if (window.ramnIngestFrame) ramnIngestFrame(mirror);
     if (window.carlitoUplinkIngestFrame) carlitoUplinkIngestFrame(mirror);
     return true;
-  } catch(e) { logTxErr(e); return false; }
+  } catch(e) { if (!signal?.aborted) logTxErr(e); return false; }
 });
 
 // ── Utilities ────────────────────────────────────────────────────────────────
@@ -1441,7 +1451,12 @@ function requireBusForCarlito() {
 window.requireBusForCarlito = requireBusForCarlito;
 
 async function disconnectSerial() {
+  busIsOpen = false; // block new transmitters while the adapter closes
   obdStopPolling('disconnected', true); // before the first asynchronous adapter close
+  stopAllTx();
+  if (window.fuzzStop) window.fuzzStop();
+  // A replacement connection need not wait for the old adapter.
+  txMessages.forEach(m => { m.pending = null; });
   resetTxQueues();
   if (slcanSocket) {
     const ws = slcanSocket;
@@ -1462,8 +1477,6 @@ async function disconnectSerial() {
     reader = null;
   }
   resetConnectionState();
-  stopAllTx();
-  if (window.fuzzStop) window.fuzzStop();
   // An ISO-TP transaction cannot finish without the bus: end it, so no timer outlives the link and
   // its entry does not sit on "waiting…".
   { const el = isotpPendingEl; isotpCancelAll(); isotpPendingEl = null; if (el) isotpMarkError(el, 'disconnected'); }
@@ -3249,7 +3262,7 @@ let isotpPendingEl  = null;  // DOM wrap element awaiting a response
 let isotpTimer      = null;  // N_Bs / N_Cr timeout handle
 let isotpTxQueue    = [];    // CF frames queued to send after FC
 let isotpCfBlkCnt   = 0;     // frames sent since last FC
-let isotpEpoch      = 0;     // bumped by isotpCancelAll so an in-flight CF flush can detect cancellation
+let isotpEpoch      = new AbortController(); // owns queued writes and delayed callbacks
 let isotpEntrySeq   = 0;     // monotonic counter for unique decode-panel IDs
 // Functional-addressing (0x7DF / 0x18DB33F1) multi-responder state. Active only for
 // manual sends to a functional Tx ID; the single-responder path above is untouched.
@@ -3310,7 +3323,7 @@ function isotpBuildFrames(payload, cfg) {
 async function isotpTxCan(data, cfg, txIdOverride) {
   if (document.getElementById('listenOnly').checked) throw new Error('Bus is listen-only');
   const txId = txIdOverride ?? cfg.txId;
-  return sendAndRecordTx({ id: txId, isExt: cfg.isExt, isRtr: false, dlc: data.length, data: [...data] });
+  return sendAndRecordTx({ id: txId, isExt: cfg.isExt, isRtr: false, dlc: data.length, data: [...data] }, isotpEpoch.signal);
 }
 
 // Bind the actual first request frame to its own log row, even if another
@@ -3323,6 +3336,10 @@ async function isotpSendFirst(data, cfg, wrap) {
     link.dataset.seecanSeq = seq;
     link.disabled = false;
   }
+}
+
+function isotpFcFailed(e) {
+  if (e.name !== 'AbortError') log(`ISO-TP FC send failed: ${e.message}`, 'err');
 }
 
 // Send a Flow Control frame (CTS) from tester to ECU.
@@ -3371,8 +3388,9 @@ function isotpStminToMs(b) {
 async function isotpFlushCFs(cfg, bs, stminMs) {
   const blkSize = bs != null ? bs : cfg.blockSize;
   const gapMs   = stminMs != null ? stminMs : cfg.stminMs;
-  const epoch   = isotpEpoch;   // snapshot - isotpCancelAll bumps this if we're torn down mid-flush
-  while (isotpTxQueue.length > 0) {
+  const epoch = isotpEpoch;
+  // Recheck after every STmin sleep before consuming another transaction's queue.
+  while (epoch === isotpEpoch && isotpTxQueue.length > 0) {
     await isotpTxCan(isotpTxQueue.shift(), cfg);
     if (isotpEpoch !== epoch) return; // cancelled during the send - don't arm a timer against cleared state
     isotpCfBlkCnt++;
@@ -3392,9 +3410,9 @@ function isotpArmTimer() {
   isotpTimer = setTimeout(() => {
     isotpTimer = null;
     if (isotpFuncMode) { isotpFuncFinalize(); return; }
-    if (isotpPendingEl) { isotpMarkTimeout(isotpPendingEl); isotpPendingEl = null; }
-    isotpRxState  = null;
-    isotpTxQueue  = [];
+    const el = isotpPendingEl;
+    isotpCancelAll(); isotpPendingEl = null;
+    if (el) isotpMarkTimeout(el);
   }, ISOTP_TIMEOUT);
 }
 
@@ -3402,8 +3420,8 @@ function isotpArmTimer() {
 // "waiting…" with no timer armed, and every RX frame keeps paying for isotpIngestFrame's slow path.
 // `epoch` is the isotpEpoch the send started under - a later transaction is not this failure's to end.
 function isotpTxFailed(e, epoch) {
-  log(`ISO-TP send failed: ${e && e.message}`, 'err');
   if (epoch !== isotpEpoch) return;
+  log(`ISO-TP send failed: ${e && e.message}`, 'err');
   const el = isotpPendingEl;
   isotpCancelAll(); isotpPendingEl = null;
   if (el) isotpMarkError(el, `send failed: ${e && e.message}`);
@@ -3416,7 +3434,8 @@ function isotpCancelAll() {
   isotpCfBlkCnt = 0;
   isotpRxMap.clear();
   isotpFuncMode = false;
-  isotpEpoch++;  // signal any in-flight isotpFlushCFs that its state was torn down mid-flush
+  isotpEpoch.abort();
+  isotpEpoch = new AbortController();
   // NOTE: obdCapture is intentionally NOT cleared here - the success path calls isotpCancelAll()
   // *before* isotpMarkDone(), which needs the poll identity. Cancellation uses obdCancelPoll().
 }
@@ -3494,7 +3513,7 @@ function isotpIngestFrame(frame) {
       return;
     }
     isotpRxState = { totalLen: pci.totalLen, data: pci.data, seqExpected: 1, cfRxCount: 0 };
-    isotpSendFC(cfg).catch(e => log(`ISO-TP FC send failed: ${e.message}`, 'err')); // send initial Flow Control (CTS) - async, fire-and-forget
+    isotpSendFC(cfg).catch(isotpFcFailed); // send initial Flow Control (CTS) - async, fire-and-forget
     isotpArmTimer();
 
   } else if (pci.kind === 'cf') {
@@ -3515,7 +3534,7 @@ function isotpIngestFrame(frame) {
     } else if (cfg.blockSize > 0 && isotpRxState.cfRxCount >= cfg.blockSize) {
       // Block exhausted - send the next FC so ECU continues sending CFs
       isotpRxState.cfRxCount = 0;
-      isotpSendFC(cfg).catch(e => log(`ISO-TP FC send failed: ${e.message}`, 'err'));    // async, fire-and-forget
+      isotpSendFC(cfg).catch(isotpFcFailed);    // async, fire-and-forget
       isotpArmTimer();     // restart N_Cr timeout waiting for next CF
     } else {
       isotpArmTimer(); // reset N_Cr timeout
@@ -3564,7 +3583,7 @@ function isotpIngestFunctional(frame, cfg) {
   } else if (pci.kind === 'ff') {
     // ── First Frame from this ECU - start its own reassembly, FC to its physical ID
     isotpRxMap.set(rid, { totalLen: pci.totalLen, data: pci.data, seqExpected: 1, cfRxCount: 0 });
-    isotpSendFCTo(cfg, isotpPhysicalIdFor(rid, cfg.isExt)).catch(e => log(`ISO-TP FC send failed: ${e.message}`, 'err')); // async, fire-and-forget
+    isotpSendFCTo(cfg, isotpPhysicalIdFor(rid, cfg.isExt)).catch(isotpFcFailed); // async, fire-and-forget
     isotpArmTimer();
 
   } else if (pci.kind === 'cf') {
@@ -3586,7 +3605,7 @@ function isotpIngestFunctional(frame, cfg) {
       isotpArmTimer();
     } else if (cfg.blockSize > 0 && st.cfRxCount >= cfg.blockSize) {
       st.cfRxCount = 0;
-      isotpSendFCTo(cfg, isotpPhysicalIdFor(rid, cfg.isExt)).catch(e => log(`ISO-TP FC send failed: ${e.message}`, 'err'));
+      isotpSendFCTo(cfg, isotpPhysicalIdFor(rid, cfg.isExt)).catch(isotpFcFailed);
       isotpArmTimer();
     } else {
       isotpArmTimer();
@@ -3603,8 +3622,7 @@ function isotpFuncFinalize() {
     if (el) isotpFuncAppendResponse(el, rid, null, { error: 'incomplete - timeout' });
   }
   const seen = isotpFuncCount;
-  isotpRxMap.clear();
-  isotpFuncMode = false;
+  isotpCancelAll();
   isotpPendingEl = null;
   if (!el) return;
   const wt = el.querySelector('.isotp-rx-waiting');
@@ -4428,10 +4446,15 @@ function obdRequest(pid, kind) {
   }
   const payload = [0x01, pid];
   isotpCancelAll();
+  const epoch = isotpEpoch;
   obdCapture = { pid, watch:kind === 'watch' };
   isotpPendingEl = obdCapture.watch ? document.createElement('div') : isotpAppendEntry(payload);
   const frames = isotpBuildFrames(payload, cfg);
-  isotpSendFirst(frames[0], cfg, isotpPendingEl).catch(e => log(`ISO-TP send failed: ${e.message}`, 'err'));  // async, fire-and-forget; the timer below ends it (an immediate error would make the watch pump retry every tick)
+  // A queued serial write may outlive a cancelled or timed-out poll.
+  // Keep the normal timeout on failure to avoid retrying every pump tick.
+  isotpSendFirst(frames[0], cfg, isotpPendingEl).catch(e => {
+    if (epoch === isotpEpoch) log(`ISO-TP send failed: ${e.message}`, 'err');
+  });
   if (frames.length > 1) { isotpTxQueue = frames.slice(1); isotpCfBlkCnt = 0; }
   isotpArmTimer();
   if (demoMode && !paused) demoIsoTpRespond(payload, cfg);
