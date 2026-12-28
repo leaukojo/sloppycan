@@ -4940,7 +4940,15 @@ function scheduleSave() {
   _saveTimer = setTimeout(saveNow, 300);
 }
 
+// Navigation can discard the debounce timer. Avoid rewriting a clean workspace
+// on exit (another tab may have saved more recent settings).
+window.addEventListener('pagehide', () => {
+  if (_saveTimer !== null) saveNow();
+});
+
 function saveNow() {
+  clearTimeout(_saveTimer);
+  _saveTimer = null;
   const ws = workspaces.find(w => w.id === activeWsId);
   if (ws) { ws.data = collectSettings(); ws.updatedAt = Date.now(); }
   saveWorkspaces();
@@ -5088,7 +5096,8 @@ function importWorkspace(file) {
       // Parsed and sanitised in full before anything is pushed or activated: a file that fails
       // either step leaves the current workspace exactly as it was.
       const obj = JSON.parse(reader.result);
-      if (!obj || typeof obj !== 'object') throw new Error('not a workspace file');
+      if (!obj?.data || typeof obj.data !== 'object' || Array.isArray(obj.data))
+        throw new Error('not a workspace file');
       const ws = { id: uid(), name: String(obj.name || 'Imported'),
                    createdAt: Date.now(), updatedAt: Date.now(),
                    data: sanitizeWorkspaceData(obj.data) };
@@ -5101,9 +5110,10 @@ function importWorkspace(file) {
         log(`Import: socket tunnel URL ${ws.data.socketUrl} was not kept - re-enter it if you trust it`, 'warn');
         ws.data.socketUrl = defaultWorkspaceData().socketUrl;
       }
+      saveNow();  // include edits made while the file was being read
+      stopAllTx();
       workspaces.push(ws);
       activeWsId = ws.id;
-      stopAllTx();
       applySettings(ws.data);
       renderWsSelect();
       saveWorkspaces();

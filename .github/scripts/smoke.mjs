@@ -1080,6 +1080,43 @@ for (const f of await runGolden(browser, url('index.html'), { update: UPDATE_GOL
 where = 'golden frames (carlito-bridge.html)';
 if (!UPDATE_GOLDEN) for (const f of await runGoldenPackers(browser, url('carlito-bridge.html'))) fail(where, f);
 
+// Exercise the real asynchronous file read and leave before autosave fires.
+where = 'workspace persistence';
+await load('index.html');
+for (const issue of await page.evaluate(async () => {
+  const issues = [];
+  const original = activeWsId;
+  const ids = document.getElementById('filterIds');
+  const read = obj => new Promise(resolve => {
+    const Reader = window.FileReader;
+    window.FileReader = class extends Reader {
+      constructor() {
+        super();
+        this.addEventListener('loadend', resolve);
+      }
+    };
+    try { importWorkspace(new File([JSON.stringify(obj)], 'profile.json')); }
+    finally { window.FileReader = Reader; }
+  });
+  ids.value = '456';
+  ids.dispatchEvent(new Event('input', { bubbles: true }));
+  await read({ name: 'Second', data: { filter: { ids: '123' }, tx: [{ enabled: true, id: '123' }] } });
+  if (activeWsId === original || ids.value !== '123' || txMessages[0]?.enabled !== false)
+    issues.push('import did not activate the profile with TX disabled');
+  switchWorkspace(original);
+  if (ids.value !== '456') issues.push('import lost pending edits to previous workspace');
+  const count = workspaces.length;
+  for (const obj of [{ list: [] }, { data: [] }]) {
+    await read(obj);
+    if (activeWsId !== original || workspaces.length !== count) issues.push('accepted ' + JSON.stringify(obj));
+  }
+  ids.value = '789';
+  ids.dispatchEvent(new Event('input', { bubbles: true }));
+  return issues;
+})) fail(where, issue);
+await page.reload({ waitUntil: 'load' });
+if (await page.$eval('#filterIds', el => el.value !== '789')) fail(where, 'reload lost pending edits');
+
 await browser.close();
 
 // ── 6. Exit status ───────────────────────────────────────────────────────────

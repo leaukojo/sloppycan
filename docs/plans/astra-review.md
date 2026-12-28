@@ -366,3 +366,30 @@ Syntax, static checks and the full Chromium smoke suite passed. This
 environment blocks file URLs, so the local runner used loopback HTTP
 and ignored the automatic favicon 404. Those runner adjustments stayed
 outside the repository.
+
+## Workspace import and autosave after `5baaa68`
+
+The previous monitor pass covered applying settings. This pass followed edits
+through FileReader, workspace switching, localStorage and a browser reload.
+
+- **Import** — Editing the ID filter and importing a profile within the 300 ms
+  save delay lost the edit on switching back. Save the outgoing workspace
+  after the file passes validation and before changing the active ID. A
+  synthetic profile requesting an enabled TX row still restores it disabled.
+- **File shape** — Both a workspace list and an array-valued `data` field
+  created and activated a default profile. Require an object-valued `data`
+  field before touching the current workspace. Partial settings remain valid.
+- **Reload** — Reloading immediately after input lost the new filter. Flush
+  pending edits on `pagehide`. Every immediate save clears the timer so it
+  cannot later save a different workspace. This does not cover a browser
+  crash or resolve concurrent edits in multiple tabs.
+
+The four failures reproduced on the original code and passed after the fix.
+The full Chromium smoke suite passed with unchanged goldens. The local
+runner used loopback HTTP and ignored the automatic favicon request.
+Syntax, static checks and six relay tests passed.
+
+**Next** — Compare Traffic Dump CSV downloads with the visible filtered rows
+after the ring wraps and the buffer is resized. Check relative timestamps,
+RX/TX direction, short payloads and standard versus extended RTR IDs using
+synthetic entries and captured Blobs.
