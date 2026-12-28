@@ -1171,7 +1171,7 @@ for (const issue of await page.evaluate(async () => {
 })) fail(where, issue);
 
 // Truncated UDS requests and replies must remain visible in the conversation.
-where = 'UDS missing service parameter';
+where = 'UDS truncated records';
 await load('index.html');
 for (const issue of await page.evaluate(async () => {
   const issues = [];
@@ -1185,6 +1185,26 @@ for (const issue of await page.evaluate(async () => {
   if (!udsDecode([0x11, 1]).rows.some(r => r.k === 'Reset type') ||
       udsDecode([0x51, 1]).type !== 'positive' || udsDecode([0x54]).summary.includes('truncated'))
     issues.push('valid UDS payload changed');
+  // Every proper prefix lacks a required field or declared write data.
+  for (const record of [
+    [0x23,0x24,0xFF,0xFF,0xFF,0xFF,0,16], [0x3D,0x11,0,2,1,2],
+    [0x34,0,0x11,1,2], [0x35,0,0x11,1,2], [0x74,0x20,4,0], [0x75,0x40,255,255,255,255],
+  ]) {
+    for (let n = 1; n < record.length; n++) {
+      const prefix = record.slice(0,n), decoded = udsDecode(prefix);
+      if (!decoded.summary.includes('truncated') ||
+          !decoded.rows.some(r => r.k === 'Raw' && r.v === udsBytesHex(prefix)) ||
+          decoded.rows.some(r => ['Address','Size','Max block length'].includes(r.k)))
+        issues.push('misleading short record ' + udsBytesHex(prefix));
+    }
+    if (udsDecode(record).summary.includes('malformed')) issues.push('rejected ' + udsBytesHex(record));
+  }
+  if (!udsDecode([0x23,0x14,255,255,255,255,16]).summary.includes('0xFFFFFFFF') ||
+      !udsDecode([0x75,0x40,255,255,255,255]).summary.includes('4294967295 B') ||
+      !udsDecode([0x74,0x80,255,255,255,255,255,255,255,255]).summary.includes('18446744073709551615 B'))
+    issues.push('unsigned memory or block field wrapped');
+  for (const bad of [[0x23,0x10,1],[0x34,0,1,1],[0x74,0]])
+    if (!udsDecode(bad).summary.includes('invalid')) issues.push('accepted zero width');
   window.fuzzBusReady = () => true;
   isotpTxCan = async () => 0;
   document.getElementById('isotpInput').value = '11';

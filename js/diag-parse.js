@@ -226,7 +226,19 @@ function udsDTCStatus(s){ return UDS_DTC_STATUS_NAMES.filter((_,i)=>s&(1<<i)).jo
 // Deep-link a decoded DTC to the standalone dtc.html decoder.
 function dtcLink(label,qs){ return `<a href="explainers/dtc.html?${qs}" target="_blank" style="color:var(--blue);text-decoration:none">${escHtml(label)} ↗</a>`; }
 function dtcHexQ(arr){ return arr.map(b=>b.toString(16).toUpperCase().padStart(2,'0')).join('+'); }
-function udsMemAddr(bytes,o){ const alfi=bytes[o],sa=(alfi>>4)&0xF,aa=alfi&0xF; let addr=0,size=0; for(let i=0;i<aa;i++)addr=(addr<<8)|(bytes[o+1+i]||0); for(let i=0;i<sa;i++)size=(size<<8)|(bytes[o+1+aa+i]||0); return {addr,size,consumed:1+aa+sa,adBytes:aa}; }
+// Only read complete fields. UDS length nibbles can describe more than
+// four bytes, so bitwise accumulation would wrap or sign-extend them.
+function udsUnsigned(bytes,offset,width){
+  if(!width || bytes.length<offset+width)return null;
+  let value=0n;
+  for(let i=0;i<width;i++)value=value*256n+BigInt(bytes[offset+i]);
+  return value;
+}
+
+function udsMalformed(bytes,type,summary,rows,error){
+  rows.push({k:'Error',v:error},{k:'Raw',v:udsBytesHex(bytes)});
+  return {type,summary:summary+' · malformed ('+error+')',rows};
+}
 
 // Services whose decoders require a second byte. Periodic data (2A)
 // and TesterPresent (3E) have separate response layouts.
@@ -277,7 +289,31 @@ function udsDecodeReq(bytes,sid){
       if([0x04,0x06,0x09,0x10].includes(sfV)&&bytes.length>4){add('DTC',udsDTC(bytes[2],bytes[3],bytes[4]));if(bytes.length>5)add('Record number',udsH(bytes[5]));}
       break;}
     case 0x22:{const dids=[];for(let i=1;i+1<bytes.length;i+=2){const d=(bytes[i]<<8)|bytes[i+1];dids.push(udsH(d,4));add('DID',udsH(d,4));}summary=`${sNm} · ${dids.join(', ')}`;break;}
-    case 0x23:{if(bytes.length>=2){const m=udsMemAddr(bytes,1);add('Address',udsH(m.addr,m.adBytes*2));add('Size',`${m.size} bytes`);summary=`${sNm} · addr ${udsH(m.addr,m.adBytes*2)} · ${m.size} B`;}break;}
+    case 0x23:case 0x34:case 0x35:case 0x3D:{
+      const transfer=sid===0x34 || sid===0x35;
+      const offset=transfer?2:1;
+      const malformed=error=>udsMalformed(bytes,'request',sNm,rows,error);
+      if(bytes.length<=offset)return malformed('truncated memory header');
+      const addressWidth=bytes[offset]&0xF,sizeWidth=bytes[offset]>>4;
+      if(!addressWidth || !sizeWidth)return malformed('invalid memory field width');
+      const addr=udsUnsigned(bytes,offset+1,addressWidth);
+      const size=udsUnsigned(bytes,offset+1+addressWidth,sizeWidth);
+      if(addr===null || size===null)return malformed('truncated address or size');
+      const dataStart=offset+1+addressWidth+sizeWidth;
+      if(sid===0x3D && size>BigInt(bytes.length-dataStart))return malformed('truncated write data');
+      if(transfer){
+        const dfi=bytes[1];
+        add('Data format',`${udsH(dfi)}  compress=${dfi>>4} encrypt=${dfi&0xF}`);
+      }
+      const address=udsH(addr,addressWidth*2);
+      add('Address',address);
+      add('Size',`${size} bytes`);
+      if(sid===0x3D){
+        if(bytes.length>dataStart)add('Data',udsBytesHex(bytes.slice(dataStart)));
+        summary=`${sNm} · ${address}`;
+      }else summary=`${sNm} · ${transfer?'':'addr '}${address} · ${size} B`;
+      break;
+    }
     case 0x24:{if(bytes.length>=3){const d=(bytes[1]<<8)|bytes[2];add('DID',udsH(d,4));summary=`${sNm} · ${udsH(d,4)}`;}break;}
     case 0x27:{const lvl=sfV,isR=!!(lvl&1);add('Level',`${udsH(lvl)}  (${isR?'requestSeed':'sendKey'})`);if(!isR&&bytes.length>2)add('Key',udsBytesHex(bytes.slice(2)));if(sfSPR)add('Suppress PR','yes');summary=`${sNm} · level ${udsH(lvl)} ${isR?'(request seed)':'(send key)'}`;break;}
     case 0x28:{const n=UDS_COMM_SF[sfV]||udsH(sfV);add('Sub-function',`${udsH(sfV)}  ${n}`);if(bytes.length>2)add('Communication type',udsH(bytes[2]));if(sfSPR)add('Suppress PR','yes');summary=`${sNm} · ${n}`;break;}
@@ -286,11 +322,9 @@ function udsDecodeReq(bytes,sid){
     case 0x2E:{if(bytes.length>=3){const d=(bytes[1]<<8)|bytes[2];add('DID',udsH(d,4));if(bytes.length>3)add('Data',udsBytesHex(bytes.slice(3)));summary=`${sNm} · ${udsH(d,4)} · ${bytes.length-3} byte(s)`;}break;}
     case 0x2F:{if(bytes.length>=4){const d=(bytes[1]<<8)|bytes[2],cn=UDS_IO_CTRL[bytes[3]]||udsH(bytes[3]);add('DID',udsH(d,4));add('Control option',`${udsH(bytes[3])}  ${cn}`);if(bytes.length>4)add('Enable mask',udsBytesHex(bytes.slice(4)));summary=`${sNm} · ${udsH(d,4)} · ${cn}`;}break;}
     case 0x31:{if(bytes.length>=4){const n=UDS_RTN_SF[sfV]||udsH(sfV),rid=(bytes[2]<<8)|bytes[3];add('Sub-function',`${udsH(sfV)}  ${n}`);add('Routine ID',udsH(rid,4));if(bytes.length>4)add('Optional record',udsBytesHex(bytes.slice(4)));summary=`${sNm} · ${n} · ${udsH(rid,4)}`;}break;}
-    case 0x34:case 0x35:{if(bytes.length>=2){const dfi=bytes[1];add('Data format',`${udsH(dfi)}  compress=${(dfi>>4)&0xF} encrypt=${dfi&0xF}`);if(bytes.length>2){const m=udsMemAddr(bytes,2);add('Address',udsH(m.addr,m.adBytes*2));add('Size',`${m.size} bytes`);summary=`${sNm} · ${udsH(m.addr,m.adBytes*2)} · ${m.size} B`;}else summary=sNm;}break;}
     case 0x36:{if(bytes.length>=2){add('Block seq counter',udsH(bytes[1]));if(bytes.length>2)add('Data',`${udsBytesHex(bytes.slice(2,18))}${bytes.length>18?'…':''}  (${bytes.length-2} bytes)`);summary=`${sNm} · block ${udsH(bytes[1])} · ${bytes.length-2} B`;}break;}
     case 0x37:{if(bytes.length>1)add('Optional record',udsBytesHex(bytes.slice(1)));summary=sNm;break;}
     case 0x38:{if(bytes.length>=2)add('Mode of operation',udsH(bytes[1]));summary=sNm;break;}
-    case 0x3D:{if(bytes.length>=2){const m=udsMemAddr(bytes,1);add('Address',udsH(m.addr,m.adBytes*2));add('Size',`${m.size} bytes`);const ds=1+m.consumed;if(bytes.length>ds)add('Data',udsBytesHex(bytes.slice(ds)));summary=`${sNm} · ${udsH(m.addr,m.adBytes*2)}`;}break;}
     case 0x3E:{const n=sfV===0?'zeroSubFunction':udsH(sfV);add('Sub-function',`${udsH(sf)}  ${n}${sfSPR?' (suppress PR)':''}`);summary=`${sNm}${sfSPR?' (no response)':''}`;break;}
     case 0x83:case 0x86:{if(sf!==null)add('Sub-function',udsH(sfV));summary=sNm;break;}
     case 0x85:{const n=UDS_DTC_ON[sfV]||udsH(sfV);add('Sub-function',`${udsH(sfV)}  DTC setting ${n}`);if(bytes.length>=5)add('Group of DTC',udsBytesHex(bytes.slice(2,5)));if(sfSPR)add('Suppress PR','yes');summary=`${sNm} · ${n}`;break;}
@@ -327,7 +361,15 @@ function udsDecodeRsp(bytes,sid){
     case 0x2E:{if(bytes.length>=3){const d=(bytes[1]<<8)|bytes[2];add('DID',udsH(d,4));summary=`PositiveResponse · ${sNm} · ${udsH(d,4)}`;}break;}
     case 0x2F:{if(bytes.length>=3){const d=(bytes[1]<<8)|bytes[2];add('DID',udsH(d,4));if(bytes.length>3)add('Control status',udsBytesHex(bytes.slice(3)));summary=`PositiveResponse · ${sNm} · ${udsH(d,4)}`;}break;}
     case 0x31:{if(bytes.length>=4){const n=UDS_RTN_SF[sfV]||udsH(sfV),rid=(bytes[2]<<8)|bytes[3];add('Sub-function',`${udsH(sfV)}  ${n}`);add('Routine ID',udsH(rid,4));if(bytes.length>4)add('Status record',udsBytesHex(bytes.slice(4)));summary=`PositiveResponse · ${sNm} · ${n} · ${udsH(rid,4)}`;}break;}
-    case 0x34:case 0x35:{if(bytes.length>=2){const lfi=bytes[1],nb=(lfi>>4)&0xF;let sz=0;for(let i=0;i<nb;i++)sz=(sz<<8)|(bytes[2+i]||0);add('Max block length',`${sz} bytes`);summary=`PositiveResponse · ${sNm} · maxBlock ${sz} B`;}break;}
+    case 0x34:case 0x35:{
+      const width=bytes[1]>>4;
+      const size=udsUnsigned(bytes,2,width);
+      if(size===null)return udsMalformed(bytes,'positive',summary,rows,
+        bytes.length>1 && !width?'invalid block length width':'truncated block length');
+      add('Max block length',`${size} bytes`);
+      summary+=` · maxBlock ${size} B`;
+      break;
+    }
     case 0x36:{if(bytes.length>=2){add('Block seq counter',udsH(bytes[1]));if(bytes.length>2)add('Response param',udsBytesHex(bytes.slice(2)));summary=`PositiveResponse · ${sNm} · block ${udsH(bytes[1])}`;}break;}
     case 0x37:{if(bytes.length>1)add('Transfer response',udsBytesHex(bytes.slice(1)));summary=`PositiveResponse · ${sNm}`;break;}
     case 0x3E:{summary=`PositiveResponse · ${sNm}`;break;}

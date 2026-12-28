@@ -629,3 +629,30 @@ this bounded checkpoint.
 **Next** — Longer truncated records still need a separate review for
 misleading decoded values, especially short address and size fields in
 `udsMemAddr`. This checkpoint covers the one-byte exceptions only.
+
+## UDS memory fields and transfer lengths after `c887baf`
+
+Compared the decoder directly with the previous commit. For `23 24 12`
+it invented address `0x12000000` and size zero. For `74 20 04` it reported
+a 1024-byte maximum block from one of two required bytes. Even complete
+four-byte fields could become negative, including `75 40 FF FF FF FF`
+showing a maximum of −1 bytes.
+
+- **Requests** — Check address and size widths and available bytes for
+  ReadMemoryByAddress, WriteMemoryByAddress, RequestDownload and
+  RequestUpload. Also check that a write contains the declared data.
+- **Responses** — Check the declared maximum block length for download
+  and upload. Preserve the original bytes and explain missing or invalid
+  fields without displaying fabricated numbers. Accumulate complete
+  unsigned fields with BigInt and format them as text before rendering.
+- **Coverage** — Added browser checks for every nonempty proper prefix of
+  six records, zero widths and full unsigned values. A separate local
+  sweep across widths 1–15 passed 930 complete records and 16,470 short
+  prefixes. Syntax, static checks and six relay tests passed. Only
+  synthetic inputs and local mocks were used.
+  The full Chromium suite, including the deferred one-byte UDS checks,
+  passed on the loopback runner with unchanged goldens.
+
+**Next** — Check incomplete repeated records in ReadDTCInformation
+responses, especially whether trailing bytes disappear after a complete
+DTC. This remains unverified. No change to transmission or framing.
