@@ -487,6 +487,64 @@ for (const issue of await page.evaluate(async () => {
   return issues;
 })) fail(where, issue);
 
+where = 'CANopen form validation';
+await load('index.html');
+for (const issue of await page.evaluate(() => {
+  const issues = [], calls = [], el = id => document.getElementById(id);
+  window.coNmt = (...args) => calls.push(['nmt', ...args]);
+  window.coSdoRead = (...args) => calls.push(['read', ...args]);
+  window.coSdoWrite = (...args) => calls.push(['write', ...args]);
+  window.confirm = () => { calls.push(['confirm']); return true; };
+  const start = 'canopenNmtBtn(0x01)', read = 'canopenSdoReadBtn()', write = 'canopenSdoWriteBtn()';
+  function click(handler, ...expected) {
+    calls.length = 0;
+    el('co-readout').classList.remove('err');
+    document.querySelector('[onclick="' + handler + '"]').click();
+    if (JSON.stringify(calls) !== JSON.stringify(expected) ||
+        (!expected.length && !el('co-readout').classList.contains('err')))
+      issues.push(handler + ' expected ' + JSON.stringify(expected) + ' got ' + JSON.stringify(calls));
+  }
+  function set(id, value, valid = true) {
+    el(id).value = value;
+    el(id).dispatchEvent(new Event('input'));
+    if (el(id).classList.contains('invalid') === valid) issues.push(id + ' feedback for ' + value);
+  }
+  set('coSdoValue', '1');
+  for (const [id, bad, handlers] of [
+    ['coNmtNode', ['0oops', 'all!', '128', 'FF'], [start]],
+    ['coSdoNode', ['0', '127x', '128'], [read, write]],
+    ['coSdoIndex', ['0x10001', '65536'], [read, write]],
+    ['coSdoSub', ['256', '0x100'], [read, write]],
+    ['coSdoValue', ['0x100000000'], [write]],
+  ]) {
+    const saved = el(id).value;
+    for (const value of [...bad, '', '  ', '-1', '+1', '1.2', '0x', '0X1g', '4294967297']) {
+      set(id, value, false);
+      for (const handler of handlers) click(handler);
+    }
+    set(id, saved);
+  }
+  for (const [input, target] of [['0', 0], [' All ', 0], ['0X7f', 127], ['01', 1]]) {
+    set('coNmtNode', input);
+    click(start, ['nmt', 1, target]);
+  }
+  set('coSdoNode', '0x7F');
+  set('coSdoIndex', 'FFFF');
+  set('coSdoSub', '255');
+  set('coSdoValue', '', false);
+  click(read, ['read', 127, 65535, 255]);
+  for (const [value, size] of [[0, 1], [256, 2], [65536, 3], [4294967295, 4]]) {
+    set('coSdoValue', String(value));
+    click(write, ['confirm'], ['write', 127, 65535, 255, value, size]);
+  }
+  set('coNode', '-1', false);
+  canopenCfgChange();
+  canopenOnShow();
+  if (el('coNmtNode').value !== '1' || el('coNode').classList.contains('invalid'))
+    issues.push('invalid default changed target or left stale feedback');
+  return issues;
+})) fail(where, issue);
+
 // Real tab controls, Demo only. Hold sends across Clear and inject competing replies.
 where = 'XCP and CANopen transactions';
 await load('index.html');

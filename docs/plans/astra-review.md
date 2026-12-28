@@ -830,3 +830,31 @@ subindex `256` were both flagged invalid, yet the read handler passed
 index 1 and subindex 0 to the mock. Check agreement between field feedback
 and click handlers, including the shared index/subindex inputs, without
 changing other protocols' parsing conventions. No CANopen code changed.
+
+## CANopen target and object validation after `d38425e`
+
+- Reproduced unintended NMT broadcast and SDO address wrapping in Chromium
+  with the client functions replaced by recorders. Field feedback and
+  clicks now use the same complete-token and range checks before any
+  byte conversion. Reads ignore the write-only value. Invalid writes
+  stop before confirmation. Invalid default-node edits leave the saved
+  default intact instead of clamping a negative number to broadcast.
+- Broadcast requires explicit zero or case-insensitive `all`. Removed
+  the misleading blank-field placeholder. Decimal and prefixed hex
+  remain available, plus bare hex containing A–F for SDO object fields.
+  The shared parser, transport, contracts and goldens are unchanged.
+- Added browser regression checks for feedback, rejected clicks, exact
+  callback arguments, write widths and default-node restoration. A separate
+  mock sweep covered all 128 NMT targets in decimal and prefixed hex and
+  all 65,536 indices with cycling subindices. Syntax and static checks
+  and all six Python relay tests passed.
+  The full Chromium suite passed with unchanged goldens using the same
+  loopback runner and favicon exception as above.
+
+**Next review gap.** Restored SDO COB-ID overrides bypass the documented
+11-bit input clamp. In a disposable page, applying request ID 2048 and
+response ID 1.5 returned those raw numbers from the ID helpers while the
+response field displayed `0x001`. No send was attempted. Compare restore
+and edit paths with mocks, preserving blank/auto and the documented
+manual clamp (`8FF` becomes `7FF`, `1g2` becomes `12`). This pass left
+override handling unchanged.

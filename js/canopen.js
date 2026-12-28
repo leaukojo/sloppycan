@@ -153,21 +153,31 @@ let coDemoTick = 0;
 function coH(v, w = 2) { return '0x' + (v >>> 0).toString(16).toUpperCase().padStart(w, '0'); }
 const coRelTs    = window.canRelTs;        // shared formatters (defined in sloppycan.js)
 const coHexBytes = window.canHexBytes;
-const coParseInt = window.canParseIntAuto;
 function coParseId(str) { const v = parseInt((str || '').replace(/^0x/i, ''), 16); return Number.isFinite(v) ? v : null; }
 function coU32(d, i) { return (d[i]||0) + (d[i+1]||0) * 0x100 + (d[i+2]||0) * 0x10000 + (d[i+3]||0) * 0x1000000; } // LE u32 (no <<24 sign trap; missing bytes on a short frame → 0, not NaN)
 
-// Live validation for the form fields: toggle .invalid (red) as the user types. The real
-// parse/clamp still happens at click time in the canopenSdo*/canopenNmtBtn handlers (backstop).
+// Use the same checked values on input and on click. The shared auto-parser
+// converts to uint32 before we can reject overflow. Only SDO objects accept bare hex.
 function coFlag(el, ok) { if (el) el.classList.toggle('invalid', !ok); }
-function coValNode(el)    { const v = parseInt(el.value, 10); coFlag(el, Number.isFinite(v) && v >= 0 && v <= 127); }   // config default node
+function coUint(el, min, max, bareHex = false) {
+  const t = el?.value.trim() || '';
+  let v = NaN;
+  if (/^(?:[0-9]+|0x[0-9a-f]+)$/i.test(t)) v = Number(t);
+  else if (bareHex && /^[0-9a-f]+$/i.test(t)) v = parseInt(t, 16);
+  const ok = v >= min && v <= max;
+  coFlag(el, ok);
+  return ok ? v : null;
+}
+function coValNode(el)    { return coUint(el, 0, 127); }
 function coValTimeout(el) { const v = parseInt(el.value, 10); coFlag(el, Number.isFinite(v) && v > 0); }
-function coValSdoNode(el) { const v = parseInt(el.value, 10); coFlag(el, Number.isFinite(v) && v >= 1 && v <= 127); }
-function coValIndex(el)   { const v = coParseInt(el.value); coFlag(el, Number.isFinite(v) && v <= 0xFFFF); }
-function coValSub(el)     { const v = coParseInt(el.value); coFlag(el, Number.isFinite(v) && v <= 0xFF); }
-function coValValue(el)   { coFlag(el, Number.isFinite(coParseInt(el.value))); }
-function coValNmt(el)     { const t = el.value.trim(); if (t === '' || /^all$/i.test(t)) { coFlag(el, true); return; }
-                           const v = parseInt(t, 10); coFlag(el, Number.isFinite(v) && v >= 0 && v <= 127); }
+function coValSdoNode(el) { return coUint(el, 1, 127); }
+function coValIndex(el)   { return coUint(el, 0, 0xFFFF, true); }
+function coValSub(el)     { return coUint(el, 0, 0xFF, true); }
+function coValValue(el)   { return coUint(el, 0, 0xFFFFFFFF, true); }
+function coValNmt(el) {
+  if (/^all$/i.test(el?.value.trim())) { coFlag(el, true); return 0; }
+  return coValNode(el);
+}
 function coSdoReqId(node) { return Number.isFinite(coCfg.sdoReqId) && coCfg.sdoReqId != null ? coCfg.sdoReqId : (0x600 + node); }
 function coSdoRspId(node) { return Number.isFinite(coCfg.sdoRspId) && coCfg.sdoRspId != null ? coCfg.sdoRspId : (0x580 + node); }
 function coAscii(bytes) { return bytes.map(b => (b >= 32 && b < 127) ? String.fromCharCode(b) : '.').join(''); }
@@ -531,8 +541,8 @@ function coClampCob(el) {
 }
 
 function canopenCfgChange() {
-  const node = parseInt(document.getElementById('coNode').value);
-  coCfg.node = Number.isFinite(node) ? Math.max(0, Math.min(127, node)) : 1;
+  const node = coValNode(document.getElementById('coNode'));
+  if (node !== null) coCfg.node = node;
   const to = parseInt(document.getElementById('coSdoTimeout').value);
   coCfg.sdoTimeout = Number.isFinite(to) && to > 0 ? to : 1000;
   coClampCob(document.getElementById('coSdoReq'));
@@ -583,34 +593,39 @@ function canopenOnShow() {
   document.getElementById('coSdoRsp').value = coCfg.sdoRspId != null ? coH(coCfg.sdoRspId, 3) : '';
   if (document.getElementById('coSdoNode')) document.getElementById('coSdoNode').value = coCfg.node;
   if (document.getElementById('coNmtNode')) document.getElementById('coNmtNode').value = coCfg.node;
+  coValNode(document.getElementById('coNode'));
+  coValSdoNode(document.getElementById('coSdoNode'));
+  coValNmt(document.getElementById('coNmtNode'));
   coTab.markDirty(); coTab.render();
 }
 
 // ── Control handlers (called from the SDO/NMT/SYNC form buttons) ───────────────
+function coSdoAddress(action) {
+  const node = coValSdoNode(document.getElementById('coSdoNode'));
+  const index = coValIndex(document.getElementById('coSdoIndex'));
+  const sub = coValSub(document.getElementById('coSdoSub'));
+  if (node === null) { coReadout(action + ': node must be 1–127', true); return null; }
+  if (index === null || sub === null) { coReadout(action + ': invalid index/sub', true); return null; }
+  return { node, index, sub };
+}
 function canopenSdoReadBtn() {
-  const node = parseInt(document.getElementById('coSdoNode').value);
-  const index = coParseInt(document.getElementById('coSdoIndex').value);
-  const sub = coParseInt(document.getElementById('coSdoSub').value);
-  if (!Number.isFinite(node) || node < 1 || node > 127) { coReadout('read: node must be 1–127', true); return; }
-  if (!Number.isFinite(index) || !Number.isFinite(sub)) { coReadout('read: invalid index/sub', true); return; }
-  coSdoRead(node, index & 0xFFFF, sub & 0xFF);
+  const addr = coSdoAddress('read');
+  if (addr) coSdoRead(addr.node, addr.index, addr.sub);
 }
 function canopenSdoWriteBtn() {
-  const node = parseInt(document.getElementById('coSdoNode').value);
-  const index = coParseInt(document.getElementById('coSdoIndex').value);
-  const sub = coParseInt(document.getElementById('coSdoSub').value);
-  const value = coParseInt(document.getElementById('coSdoValue').value);
-  if (!Number.isFinite(node) || node < 1 || node > 127) { coReadout('write: node must be 1–127', true); return; }
-  if (!Number.isFinite(index) || !Number.isFinite(sub) || !Number.isFinite(value)) { coReadout('write: invalid index/sub/value', true); return; }
+  const addr = coSdoAddress('write');
+  if (!addr) return;
+  const { node, index, sub } = addr;
+  const value = coValValue(document.getElementById('coSdoValue'));
+  if (value === null) { coReadout('write: value must be 0–0xFFFFFFFF', true); return; }
   let size = 1; if (value > 0xFFFFFF) size = 4; else if (value > 0xFFFF) size = 3; else if (value > 0xFF) size = 2;
   if (!confirm(`Write ${coExpVal([0, 0, 0, 0, value & 0xFF, (value >> 8) & 0xFF, (value >> 16) & 0xFF, (value >>> 24) & 0xFF], size)} ` +
-    `to ${coH(index & 0xFFFF, 4)}/${coH(sub & 0xFF)} on node ${node}?\nThis MODIFIES the node's object dictionary.`)) return;
-  coSdoWrite(node, index & 0xFFFF, sub & 0xFF, value >>> 0, size);
+    `to ${coH(index, 4)}/${coH(sub)} on node ${node}?\nThis MODIFIES the node's object dictionary.`)) return;
+  coSdoWrite(node, index, sub, value, size);
 }
 function canopenNmtBtn(cmd) {
-  const v = document.getElementById('coNmtNode').value.trim();
-  const target = (v === '' || /^all$/i.test(v)) ? 0 : parseInt(v);
-  if (!Number.isFinite(target) || target < 0 || target > 127) { coReadout('NMT: node must be 0 (all) or 1–127', true); return; }
+  const target = coValNmt(document.getElementById('coNmtNode'));
+  if (target === null) { coReadout('NMT: node must be 0 (all) or 1–127', true); return; }
   coNmt(cmd, target);
 }
 function canopenSyncBtn() { coSync(); }
