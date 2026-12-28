@@ -1080,6 +1080,92 @@ for (const f of await runGolden(browser, url('index.html'), { update: UPDATE_GOL
 where = 'golden frames (carlito-bridge.html)';
 if (!UPDATE_GOLDEN) for (const f of await runGoldenPackers(browser, url('carlito-bridge.html'))) fail(where, f);
 
+// Capture the actual download Blob. A tiny ring makes whole laps between paints deterministic.
+where = 'Traffic Dump and CSV';
+await load('index.html');
+for (const issue of await page.evaluate(async () => {
+  const issues = [];
+  const el = id => document.getElementById(id);
+  const csv = async all => {
+    let blob;
+    const create = URL.createObjectURL, click = HTMLAnchorElement.prototype.click;
+    try {
+      URL.createObjectURL = b => { blob = b; return create(b); };
+      HTMLAnchorElement.prototype.click = () => {};
+      exportDumpCSV(all);
+    } finally {
+      URL.createObjectURL = create;
+      HTMLAnchorElement.prototype.click = click;
+    }
+    return (await blob.text()).split('\n').slice(1);
+  };
+  applySettings(defaultWorkspaceData());
+  switchViewTab('dump');
+  setBufferSize(3);
+  const push = (ts, id, flags = {}) => dumpLog.push({ ts, id, dlc: 1, data: [0xAB], ...flags });
+  el('filterOnlyRx').checked = true;
+  push(100, 1); push(110, 2, { isTx: true }); push(120, 3);
+  onFilterChange();
+  push(150, 4, { isTx: true }); push(160, 5); push(180, 6, { isFwd: true });
+  renderDump();
+  const visible = () => [...el('dumpBody').rows].sort((a,b) => a._i - b._i)
+    .map(tr => tr.cells[0].textContent + ' ' + tr.cells[1].textContent).join(',');
+  if (visible() !== '0.010s 0x005,0.030s 0x006') issues.push('full lap retained stale rows: ' + visible());
+  const rx = '005,STD,RX,1,AB,,,,,,,', fw = '006,STD,FW,1,AB,,,,,,,';
+  if ((await csv(false)).join('|') !== '10,' + rx + '|30,' + fw) issues.push('filtered wrap');
+  setBufferSize(2);
+  setBufferSize(4);
+  push(200, 7, { isTx: true });
+  if ((await csv(true)).join('|') !== '0,' + rx + '|20,' + fw + '|40,007,STD,TX,1,AB,,,,,,,')
+    issues.push('all after shrink/grow');
+  if ((await csv(false)).join('|') !== '0,' + rx + '|20,' + fw) issues.push('filtered resize');
+  // A wall-clock correction can move the oldest retained timestamp backwards.
+  push(80, 8); push(90, 9); push(100, 10); push(110, 11);
+  renderDump();
+  if (!visible().startsWith('0.000s 0x008') || !(await csv(true))[0].startsWith('0,008,'))
+    issues.push('time origin after clock correction');
+
+  clearFrames();
+  el('filterOnlyRx').checked = false;
+  connMode = 'gsusb'; busIsOpen = true;
+  let finish;
+  usbSerDev = { transferOut: () => new Promise(resolve => { finish = resolve; }) };
+  const msg = txMessages[0];
+  Object.assign(msg, { id: '123', dlc: 2, data: 'AA BB' });
+  const pending = txSendOne(msg);
+  txSetExt(msg.seq, true);
+  txSetDlc(msg.seq, 4);
+  txSyncField(msg.seq, 'rtr', true);
+  finish({ status: 'ok' });
+  await pending;
+  usbSerDev.transferOut = async () => ({ status: 'ok' });
+  await txSendOne(msg);
+  txSetExt(msg.seq, false);
+  await txSendOne(msg);
+  const rows = (await csv(true)).map(line => line.slice(line.indexOf(',') + 1));
+  if (rows[0] !== '123,STD,TX,2,AA,BB,,,,,,') issues.push('scheduler edits changed recorded TX');
+  if (rows[1] !== '0x00000123,RTR,TX,4,,,,,,,,' || rows[2] !== '123,RTR,TX,4,,,,,,,,')
+    issues.push('RTR exported hidden payload');
+  el('filterData').value = 'AA';
+  if ((await csv(false)).length !== 1) issues.push('hidden bytes matched payload filter');
+
+  clearFrames();
+  usbSerDev.transferOut = async () => ({ status: 'stall' });
+  await txSendOne(msg);
+  if (await window.fuzzTxFrame(1, false, 1, [1])) issues.push('module reported stalled send as successful');
+  try { await isotpTxCan([1], { txId: 2, isExt: false }); issues.push('ISO-TP accepted stalled send'); }
+  catch (e) { if (!e.message.includes('stall')) throw e; }
+  if (dumpLog.size || frames.size) issues.push('stalled transfers recorded as TX');
+  usbSerDev.transferOut = () => new Promise(resolve => { finish = resolve; });
+  const late = txSendOne(msg);
+  resetTxQueues();
+  finish({ status: 'ok' });
+  await late;
+  if (dumpLog.size || frames.size) issues.push('late TX reached replacement capture');
+  usbSerDev = null; busIsOpen = false;
+  return issues;
+})) fail(where, issue);
+
 // Exercise the real asynchronous file read and leave before autosave fires.
 where = 'workspace persistence';
 await load('index.html');

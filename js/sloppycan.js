@@ -198,8 +198,7 @@ function setBufferSize(size) {
   const offset = dumpLog.size - keep;
   for (let i = 0; i < keep; i++) newLog.push(dumpLog.get(offset + i));
   dumpLog = newLog;
-  dumpStartTs = dumpLog.size > 0 ? dumpLog.get(0).ts : null;
-  dumpLastFirst = -1; dumpLastLast = -1; dumpLastSize = -1; dumpLastHead = -1;
+  dumpLastFirst = -1; dumpLastLast = -1; dumpLastPushed = -1;
   dumpFilterDirty = true; dumpFilterCache = null;
   dumpRowElsDirty = true;
   document.getElementById('dumpBody').innerHTML = '';
@@ -359,6 +358,7 @@ function txDataTokens(raw) {
 
 // Numeric data bytes for a TX message, padded/truncated to its DLC.
 function txDataBytes(msg) {
+  if (msg.rtr) return []; // DLC requests a length, the disabled data field stays local
   const tokens = txDataTokens(msg.data).slice(0, msg.dlc);
   while (tokens.length < msg.dlc) tokens.push('00');
   return tokens.map(b => (parseInt(b, 16) || 0) & 0xFF);
@@ -523,16 +523,16 @@ function logTxErr(e) {
   if (t - _lastTxErrLog > 2000) { _lastTxErrLog = t; log(`TX failed: ${e.message}`, 'err'); }
 }
 
-// Raw wire-send only - no dump/frames-map recording. Shared by txSendOne and window.canForward.
+// Raw wire-send only - no dump/frames-map recording. Shared by recorded sends and window.canForward.
 // Takes a frame { id, isExt, isRtr, dlc, data: [bytes] }; the encoders are can-link.js's.
 async function txTransmitRaw(f) {
   if (connMode === 'gsusb') {
     // Not queued like the SLCAN branch: one transferOut is one whole binary frame, so overlapping
     // un-awaited sends (canForward bursts) cannot interleave bytes. withTxLock is not for this - it
     // holds whole request→response transactions, and telemetry would wait behind an XCP reply.
-    if (!usbSerDev) return;   // disconnect can null the device between scheduling and here
+    if (!usbSerDev) throw new Error('gs_usb disconnected');
     const r = await usbSerDev.transferOut(usbSerOut, gsUsbPackFrame(f.id, f.isExt, f.isRtr, f.dlc, f.data));
-    if (r && r.status !== 'ok') log(`gs_usb TX ${r.status}`, 'err');
+    if (r && r.status !== 'ok') throw new Error(`gs_usb TX ${r.status}`);
   } else await sendCommand(slcanEncode(f.id, f.isExt, f.isRtr, f.dlc, f.data));
 }
 
@@ -551,8 +551,17 @@ function framesMakeRoom() {
   if (drop > 0) framesCapped = true;
 }
 
-// Record a transmitted frame into the dump log + frames map. Shared by txSendOne, fuzzTxFrame and
-// isotpTxCan. `data` is stored by reference - pass a caller-owned array that won't be mutated after.
+// Send and record the same snapshot. A failed write or a late completion from a
+// previous connection must never appear as successful TX in the current capture.
+async function sendAndRecordTx(frame) {
+  const generation = txLockGeneration;
+  await txTransmitRaw(frame);
+  if (generation !== txLockGeneration) throw new Error('Connection changed during TX');
+  recordTxFrame(frame.id, frame.isExt, frame.isRtr, frame.dlc, frame.data);
+}
+
+// Record a transmitted frame in the dump and frames map. Callers own the
+// data array and must not modify it after handing it to the capture.
 function recordTxFrame(id, isExt, isRtr, dlc, data) {
   const now = Date.now();
   dumpLog.push({ ts: now, isTx: true, id, isExt, isRtr, dlc, data });
@@ -580,8 +589,7 @@ async function txSendOne(msg) {
     const id = parseInt(msg.id, 16);
     const dataBytes = txDataBytes(msg);
     const mirror = { id, isExt: msg.ext, isRtr: msg.rtr, dlc: msg.dlc, data: dataBytes };
-    await txTransmitRaw(mirror);
-    recordTxFrame(id, msg.ext, msg.rtr, msg.dlc, dataBytes);
+    await sendAndRecordTx(mirror);
     // Mirror the transmitted frame into the RAMN decoder and the Carlito uplink decoders, as an
     // RX frame would, so a frame sent by hand drives the game exactly as one on the wire does.
     // Carlito picks it up via ramnGetState / its uplink sources next tick.
@@ -719,21 +727,10 @@ window.withTxLock = (fn) => {
 };
 
 window.fuzzTxFrame = (id, isExt, dlc, bytes) => window.withTxLock(async () => {
-  const generation = txLockGeneration;
   if (!window.txReady()) return false;
   try {
-    if (connMode === 'gsusb') {
-      const r = await usbSerDev.transferOut(usbSerOut, gsUsbPackFrame(id, isExt, false, dlc, bytes));
-      if (r && r.status !== 'ok') log(`gs_usb TX ${r.status}`, 'err');
-    } else if (!demoMode) {
-      await sendCommand(slcanEncode(id, isExt, false, dlc, bytes));
-    }
-    if (generation !== txLockGeneration) return false; // late completion on the previous bus
-    const data = [...bytes];
-    recordTxFrame(id, isExt, false, dlc, data);
-    // Mirror into the RAMN decoder and the Carlito uplink decoders, as txSendOne does for a
-    // hand-sent frame, so a fuzzed/module frame drives the simulator exactly as a wire frame does.
-    const mirror = { id, isExt, isRtr: false, dlc, data };
+    const mirror = { id, isExt, isRtr: false, dlc, data: [...bytes] };
+    await sendAndRecordTx(mirror);
     if (window.ramnIngestFrame) ramnIngestFrame(mirror);
     if (window.carlitoUplinkIngestFrame) carlitoUplinkIngestFrame(mirror);
     return true;
@@ -1053,7 +1050,7 @@ function clearAllFilters() {
   if (typeof updateFilterOutBtn === 'function') updateFilterOutBtn();
   document.querySelectorAll('.filter-attention').forEach(el => el.classList.remove('filter-attention'));
   document.querySelectorAll('.filter-pulse').forEach(el => el.classList.remove('filter-pulse'));
-  dumpFilterDirty = true; dumpLastSize = -1;
+  dumpFilterDirty = true; dumpLastPushed = -1;
   rerenderTable(); renderDump();
 }
 
@@ -1973,7 +1970,7 @@ function onViewTabKey(e) {
 // Shared "a filter control changed" handler - invalidates the dump filter cache and re-renders both
 // tables. Extracted from ~7 identical multi-statement inline onchange/oninput handlers in index.html.
 function onFilterChange() {
-  dumpFilterDirty = true; dumpLastSize = -1;
+  dumpFilterDirty = true; dumpLastPushed = -1;
   rerenderTable();
   renderDump();
 }
@@ -1981,7 +1978,7 @@ function onFilterChange() {
 // Byte-format select changed: also drops the per-row cache (dumpLastFirst) and re-syncs the data
 // filter placeholder, then re-renders (dump only when its view is active).
 function onByteFormatChange() {
-  dumpFilterDirty = true; dumpLastSize = -1; dumpLastFirst = -1;
+  dumpFilterDirty = true; dumpLastPushed = -1; dumpLastFirst = -1;
   dumpRowElsDirty = true; // kept dump rows hold bytes formatted the old way
   syncDataPlaceholder();
   rerenderTable();
@@ -2020,10 +2017,11 @@ function formatDumpData(entry, fk) {
   return entry.data.map((b, i) => `<span class="${cls(b,i)}">${escHtml(formatByte(b, fmt))}</span>`).join('');
 }
 
-let dumpStartTs = null; // relative time base
+// Both views start at the oldest retained frame, even if filtered out or the wall clock changed.
+function dumpTimeOrigin() { return dumpLog.size ? dumpLog.get(0).ts : 0; }
 let dumpAutoScroll = true; // follows new frames unless user scrolls up
 let dumpScrollLocked = false; // user explicitly paused auto-scroll
-let dumpLastFirst = -1, dumpLastLast = -1, dumpLastSize = -1, dumpLastHead = -1; // dirty-check
+let dumpLastFirst = -1, dumpLastLast = -1, dumpLastPushed = -1; // dirty-check
 let dumpFilterDirty = true;  // set when the filter (or the notch state it reads) changes: full re-filter
 let dumpFilterCache = null;  // cached filtered array, in seq order; null = no active filter
 let dumpFilterSig   = '';    // the filter the cache was built for (JSON of getFilter())
@@ -2113,16 +2111,13 @@ function renderDump() {
   const firstRow  = Math.max(0, Math.floor(scrollTop / DUMP_ROW_H) - 5);
   const lastRow   = Math.min(total - 1, firstRow + DUMP_VISIBLE + 10);
 
-  // Skip redraw if the visible window and data size haven't changed
-  if (firstRow === dumpLastFirst && lastRow === dumpLastLast && dumpLog.size === dumpLastSize && dumpLog.head === dumpLastHead) return;
+  // A full lap between paints leaves head and size unchanged. Check the push count instead.
+  if (firstRow === dumpLastFirst && lastRow === dumpLastLast && dumpLog.pushed === dumpLastPushed) return;
   dumpLastFirst = firstRow;
   dumpLastLast  = lastRow;
-  dumpLastSize  = dumpLog.size;
-  dumpLastHead  = dumpLog.head;
+  dumpLastPushed = dumpLog.pushed;
 
-  // Relative time base = oldest retained entry. Re-base when the 100k ring wraps: once the frame the
-  // base pointed at is overwritten, get(0).ts moves past it, so without this dump-relative times drift.
-  if (dumpLog.size > 0 && (dumpStartTs === null || dumpLog.get(0).ts > dumpStartTs)) dumpStartTs = dumpLog.get(0).ts;
+  const dumpStartTs = dumpTimeOrigin();
 
   // Clear stale row cache when filter was just recomputed or externally invalidated
   if (dumpRowElsDirty) {
@@ -2135,7 +2130,7 @@ function renderDump() {
   // new frame, and index keys recreated every visible row on every render (restarting the hover
   // fade, splitting clicks). Keyed by entry, a row only moves. Only the viewport creates rows; the
   // buffer around it keeps (and repositions) rows already built; everything else is evicted.
-  const relStr = e => ((e.ts - (dumpStartTs ?? e.ts)) / 1000).toFixed(3) + 's';
+  const relStr = e => ((e.ts - dumpStartTs) / 1000).toFixed(3) + 's';
   const evictBuffer = DUMP_VISIBLE * 2;
   const keepLo = Math.max(0, firstRow - evictBuffer), keepHi = Math.min(total - 1, lastRow + evictBuffer);
   const keep = new Set();
@@ -2598,9 +2593,8 @@ function clearFrames() {
   notchedBytes.clear(); stableBytes.clear();
   notchSnapshot = null;
   dumpLog.clear();
-  dumpStartTs = null;
   dumpAutoScroll = true;
-  dumpLastFirst = -1; dumpLastLast = -1; dumpLastSize = -1; dumpLastHead = -1;
+  dumpLastFirst = -1; dumpLastLast = -1; dumpLastPushed = -1;
   dumpFilterDirty = true; dumpFilterCache = null;
   dumpRowElsDirty = true;
   document.getElementById('dumpBody').innerHTML = '';
@@ -2668,7 +2662,7 @@ function notchFinish(snapshot) {
   updateFilterOutBtn();
   log(`Notch complete - ${noisyCount} noisy byte(s) across ${notchedBytes.size} ID(s)`, 'ok');
   rerenderTable();
-  dumpRowElsDirty = true; dumpLastHead = -1; dumpFilterDirty = true; renderDump();
+  dumpRowElsDirty = true; dumpLastPushed = -1; dumpFilterDirty = true; renderDump();
 }
 
 function notchClick() {
@@ -2686,7 +2680,7 @@ function notchClick() {
     updateFilterOutBtn();
     log('Notch cleared', 'warn');
     rerenderTable();
-    dumpRowElsDirty = true; dumpLastHead = -1; dumpFilterDirty = true; renderDump();
+    dumpRowElsDirty = true; dumpLastPushed = -1; dumpFilterDirty = true; renderDump();
     return;
   }
 
@@ -2762,7 +2756,7 @@ function filterOutNotched() {
 // Re-apply the filter, flash the affected controls, and refresh the button state.
 function filterOutApply(field, excl) {
   validateFilterIds();
-  dumpFilterDirty = true; dumpLastSize = -1;
+  dumpFilterDirty = true; dumpLastPushed = -1;
   rerenderTable(); renderDump();
   isotpFlashField(field);                  // flash the filter field
   isotpFlashField(excl.closest('label'));  // flash the Exclude checkbox's label
@@ -3296,14 +3290,7 @@ function isotpBuildFrames(payload, cfg) {
 async function isotpTxCan(data, cfg, txIdOverride) {
   if (document.getElementById('listenOnly').checked) throw new Error('Bus is listen-only');
   const txId = txIdOverride ?? cfg.txId;
-  if (connMode === 'gsusb') {
-    const r = await usbSerDev.transferOut(usbSerOut, gsUsbPackFrame(txId, cfg.isExt, false, data.length, data));
-    if (r && r.status !== 'ok') log(`gs_usb TX ${r.status}`, 'err');
-  } else {
-    await sendCommand(slcanEncode(txId, cfg.isExt, false, data.length, data));
-  }
-  // Record in the frames Map / dump log so the request shows up in the ID list with a TX badge.
-  recordTxFrame(txId, cfg.isExt, false, data.length, [...data]);
+  await sendAndRecordTx({ id: txId, isExt: cfg.isExt, isRtr: false, dlc: data.length, data: [...data] });
 }
 
 // Send a Flow Control frame (CTS) from tester to ECU.
@@ -4623,9 +4610,7 @@ try { if (localStorage.getItem('slcanTheme') === 'light') {
 // ── CSV Export ───────────────────────────────────────────────────────────────
 function exportDumpCSV(saveAll) {
   const flt = saveAll ? null : getFilter();
-  // Base relative times on the oldest retained entry (matches the dump view; correct even after the
-  // ring wraps past the original dumpStartTs frame).
-  const startTs = dumpLog.size > 0 ? dumpLog.get(0).ts : (dumpStartTs ?? 0);
+  const startTs = dumpTimeOrigin();
   // All columns below are integer/hex/enumerated (no comma, quote, or newline can occur), so quoting
   // is a no-op today - csvCell future-proofs the format if a free-text column (e.g. notes) is added.
   const csvCell = v => { const s = String(v); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
@@ -4906,7 +4891,7 @@ function applySettings(d) {
   if (window.dronecanApply) window.dronecanApply(window._dronecanPending);
 
   changedIds.clear();
-  dumpFilterDirty = true; dumpLastSize = -1; dumpRowElsDirty = true;
+  dumpFilterDirty = true; dumpLastPushed = -1; dumpRowElsDirty = true;
   rerenderTable();
   if (dumpViewActive) renderDump();
 
@@ -5321,12 +5306,12 @@ window.canForward = function (frame) {
   ingestFrame(frame, { fwd: txReady });
   if (!txReady) return;
   // Fire-and-forget; the write is serialized inside sendCommand. txTransmitRaw is async, so swallow
-  // any late rejection on the returned promise (errors are already logged) to avoid unhandled rejections.
+  // any late rejection on the returned promise after reporting it.
   // Returned so a caller that must keep its own frames in order (script-link.js) can await it.
   return txTransmitRaw({
     id: frame.id >>> 0, isExt: !!frame.isExt, isRtr: !!frame.isRtr,
     dlc: frame.dlc != null ? frame.dlc : frame.data.length, data: frame.data,
-  }).catch(() => {});
+  }).catch(logTxErr);
 };
 window.fuzzScheduleSave  = scheduleSave; // let fuzz.js persist config changes
 window.obdScheduleSave   = scheduleSave; // persist OBD sub-mode + watch selection

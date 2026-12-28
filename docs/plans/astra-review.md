@@ -393,3 +393,37 @@ Syntax, static checks and six relay tests passed.
 after the ring wraps and the buffer is resized. Check relative timestamps,
 RX/TX direction, short payloads and standard versus extended RTR IDs using
 synthetic entries and captured Blobs.
+
+## Traffic Dump and CSV after `63bd7a6`
+
+Captured the CSV Blobs in Chromium and compared them with rendered rows.
+A three-entry ring held RX, TX and forwarded frames. Filtered and All exports
+already retained the correct order and short payloads through a full wrap,
+shrink to two and growth to four. The CSV columns and ID formats are unchanged.
+
+- **Stale display** — Replacing the whole ring between paints left IDs 1 and
+  3 visible while filtered CSV contained 5 and 6. The ring head, size and
+  viewport all repeated. Use the push counter to detect new entries. A
+  simulated backward clock adjustment also left the table on an older time
+  origin. Both paths now use the first retained timestamp even when that
+  frame is filtered out. This preserves wall-clock deltas, including a
+  possible negative delta across a clock adjustment.
+- **Scheduler** — Changing EXT, DLC and RTR while a mock write was pending
+  rewrote the recorded metadata. Record the snapshot passed to the encoder.
+  Standard and extended RTR sends also exposed disabled data-field bytes in
+  CSV and matched payload searches. Keep the requested DLC and no bytes.
+- **Failed writes** — Mock gs_usb stalls created TX rows for manual, module
+  and ISO-TP sends. A late manual completion also reached the capture after
+  a connection reset. Share the send and record path, reject failed gs_usb
+  results and check the connection generation before recording. A successful
+  transfer does not establish that a remote node received the frame.
+
+Nine checks failed against the original checkout and passed with the fixes.
+Only synthetic entries and mocked USB transfers were used for these checks.
+Syntax, static checks, six relay tests and the full Chromium smoke suite
+passed with unchanged goldens. The loopback runner used the same local
+adjustments as the previous pass.
+
+**Next** — Exercise ISO-TP “See CAN Traffic” with a restrictive toolbar
+filter, an expired exchange and a wrapped buffer. The jump currently searches
+the entire ring and uses that index to scroll a potentially filtered table.
