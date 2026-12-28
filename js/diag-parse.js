@@ -208,6 +208,13 @@ const UDS_DTC_SF  = {
   0x0F:'reportMirrorMemoryDTCByStatusMask', 0x14:'reportDTCFaultDetectionCounter',
   0x15:'reportDTCWithPermanentStatus',
 };
+// Wire order for the ReadDTCInformation choices shared with the palette.
+const UDS_DTC_FIELDS = [
+  { label:'Severity mask', size:1, sf:[7,8] },
+  { label:'Status mask', size:1, sf:[1,2,7,8,0x0F,0x11,0x12,0x13,0x17] },
+  { label:'DTC', size:3, sf:[4,6,9,0x10] },
+  { label:'Record number', size:1, sf:[4,5,6,0x10] },
+];
 const UDS_COMM_SF = {0x00:'enableRxAndTx',0x01:'enableRxAndDisableTx',0x02:'disableRxAndEnableTx',0x03:'disableRxAndTx'};
 const UDS_IO_CTRL = {0x00:'returnControlToECU',0x01:'resetToDefault',0x02:'freezeCurrentState',0x03:'shortTermAdjustment'};
 const UDS_RTN_SF  = {0x01:'startRoutine',0x02:'stopRoutine',0x03:'requestRoutineResults'};
@@ -291,18 +298,17 @@ function udsDecodeReq(bytes,sid){
     case 0x10:{const n=UDS_SESSION[sfV]||udsH(sfV);add('Session',`${udsH(sfV)}  ${n}`);if(sfSPR)add('Suppress PR','yes');summary=`${sNm} · ${n}`;break;}
     case 0x11:{const n=UDS_RESET[sfV]||udsH(sfV);add('Reset type',`${udsH(sfV)}  ${n}`);if(sfSPR)add('Suppress PR','yes');summary=`${sNm} · ${n}`;break;}
     case 0x14:{if(bytes.length>=4){const g=(bytes[1]<<16)|(bytes[2]<<8)|bytes[3];add('Group of DTC',g===0xFFFFFF?'0xFFFFFF (all)':udsH(g,6));summary=`${sNm} · ${g===0xFFFFFF?'all':udsH(g,6)}`;}break;}
-    case 0x19:{const n=UDS_DTC_SF[sfV]||udsH(sfV);add('Sub-function',`${udsH(sfV)}  ${n}`);if(sfSPR)add('Suppress PR','yes');summary=`${sNm} · ${n}`;
-      if([0x01,0x02,0x07,0x08,0x0F,0x11,0x12,0x13,0x17].includes(sfV)){
-        const severity=sfV===0x07 || sfV===0x08;
-        if(bytes.length<(severity?4:3))return udsMalformed(bytes,'request',summary,rows,'truncated DTC mask');
-        if(severity)add('Severity mask',udsH(bytes[2]));
-        add('Status mask',udsH(bytes[severity?3:2]));
+    case 0x19:{
+      const n=UDS_DTC_SF[sfV]||udsH(sfV);add('Sub-function',`${udsH(sfV)}  ${n}`);if(sfSPR)add('Suppress PR','yes');summary=`${sNm} · ${n}`;
+      let pos=2;
+      for(const field of UDS_DTC_FIELDS){
+        if(!field.sf.includes(sfV))continue;
+        if(bytes.length<pos+field.size)return udsMalformed(bytes,'request',summary,rows,'truncated '+field.label);
+        add(field.label,field.size===3?udsDTC(bytes[pos],bytes[pos+1],bytes[pos+2]):udsH(bytes[pos]));
+        pos+=field.size;
       }
-      if([0x04,0x06,0x09,0x10].includes(sfV)){
-        if(bytes.length<(sfV===0x09?5:6))return udsMalformed(bytes,'request',summary,rows,'truncated DTC selection');
-        add('DTC',udsDTC(bytes[2],bytes[3],bytes[4]));
-        if(sfV!==0x09)add('Record number',udsH(bytes[5]));
-      }
+      // Only the named palette choices have a complete fixed layout here.
+      if(UDS_DTC_SF[sfV] && bytes.length!==pos)return udsMalformed(bytes,'request',summary,rows,'unexpected DTC request bytes');
       break;}
     case 0x22:{const dids=[];for(let i=1;i+1<bytes.length;i+=2){const d=(bytes[i]<<8)|bytes[i+1];dids.push(udsH(d,4));add('DID',udsH(d,4));}summary=`${sNm} · ${dids.join(', ')}`;break;}
     case 0x23:case 0x34:case 0x35:case 0x3D:{

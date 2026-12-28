@@ -1041,15 +1041,15 @@ function j1939RenderDM() {
         tableClass: 'j1939-tbl',
         theadHtml: '<tr><th>SPN</th><th>FMI</th><th>Description</th><th>Count</th><th>Raw Data</th></tr>',
       }, dtcs, d => d.spn + ':' + d.fmi, d => {
-        // Deep-link the SPN to dtc.html (reconstruct the 4-byte DM record).
-        const rec = [d.spn & 0xFF, (d.spn >> 8) & 0xFF, (((d.spn >> 16) & 0x7) << 5) | (d.fmi & 0x1F), d.oc & 0x7F];
+        // Preserve the conversion-method bit alongside the occurrence count.
+        const rec = d.raw;
         const href = `explainers/dtc.html?bytes=${rec.map(x => x.toString(16).toUpperCase().padStart(2,'0')).join('+')}&fmt=j1939`;
         return { cells: [
           { cls: 'j-pgn', html: `<a href="${href}" target="_blank" style="color:inherit;text-decoration:none" title="Decode in DTC decoder">${d.spn} ↗</a>` },
           { cls: 'j-ts', html: d.fmi },
           { cls: 'j-name', html: d.fmiDesc },
           { cls: 'j-ts', html: d.oc },
-          { cls: 'j-raw', title: 'Raw 4-byte DTC record (hex)', html: d.raw ? j1939BytesHtml(d.raw) : rec.map(x => j1939H(x)).join(' ') },
+          { cls: 'j-raw', title: 'Raw 4-byte DTC record (hex)', html: j1939BytesHtml(rec) },
         ] };
       });
     }

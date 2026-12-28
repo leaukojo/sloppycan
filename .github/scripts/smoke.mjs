@@ -1240,6 +1240,72 @@ for (const issue of await page.evaluate(() => {
   return issues;
 })) fail(where, issue);
 
+where = 'ReadDTCInformation palette';
+for (const issue of await page.evaluate(() => {
+  const issues = [], sent = [];
+  const pal = document.getElementById('udsPalette');
+  buildSvcPalette(pal.id, UDS_PALETTE.filter(p => p.sid === 0x19), bytes => sent.push(obdHex(bytes)));
+  const [face, send] = pal.querySelectorAll('.obd-btn');
+  const select = pal.querySelector('select');
+  const [severity, status, dtc, record] = pal.querySelectorAll('input');
+  const edit = (el, value) => {
+    el.value = value;
+    el.dispatchEvent(new Event(el === select ? 'change' : 'input'));
+  };
+  const blocked = () => {
+    face.click(); send.click();
+    if (!face.disabled || !send.disabled || sent.length || face.title.includes('NaN'))
+      issues.push('invalid field allowed for ' + select.value);
+  };
+  if (face.title !== '19 02 FF') issues.push('default status mask');
+  edit(select, 6);
+  blocked();
+  edit(record, '31');
+  for (const value of ['01 33', '01 33 04 00', '01 XX 04']) { edit(dtc, value); blocked(); }
+  edit(dtc, '01 33 04');
+  edit(record, '01 02'); blocked();
+  edit(record, '31');
+  edit(select, 7);
+  edit(severity, '80');
+  edit(status, ''); blocked();
+  edit(status, '04');
+  const suffix = {1:'04', 2:'04', 4:'01 33 04 31', 5:'31', 6:'01 33 04 31',
+    7:'80 04', 8:'80 04', 9:'01 33 04', 15:'04'};
+  for (const option of select.options) {
+    const sf = Number(option.value);
+    edit(select, sf);
+    const expected = obdHex([0x19, sf]) + (suffix[sf] ? ' ' + suffix[sf] : '');
+    const visible = [...pal.querySelectorAll('input')].filter(el => el.parentElement.style.display !== 'none');
+    if (visible.map(el => el.value).join(' ') !== (suffix[sf] || '')) issues.push('fields ' + expected);
+    face.click(); send.click();
+    if (face.title !== expected || sent.splice(0).join('/') !== expected + '/' + expected)
+      issues.push('preview or send ' + expected);
+    const bytes = svcParseHex(expected);
+    if (udsDecode(bytes).summary.includes('malformed') ||
+        !udsDecode([...bytes, 0]).summary.includes('malformed') ||
+        !udsDecode(bytes.slice(0, -1)).summary.includes('malformed')) issues.push('length ' + expected);
+    if (![1,2,7].includes(sf) && obdHex(demoUdsResponse(bytes)) !== '7F 19 12')
+      issues.push('unsupported Demo reply ' + expected);
+  }
+  for (const bytes of [[0x19], [0x19,2,1,2], [0x19,7,1]])
+    if (obdHex(demoUdsResponse(bytes)) !== '7F 19 13') issues.push('Demo length ' + bytes);
+  return issues;
+})) fail(where, issue);
+
+where = 'J1939 fault links';
+const dmLinks = await page.evaluate(() => {
+  for (const [pgn, last] of [[0xFECA,0x83], [0xFECB,0x03]])
+    j1939DispatchPGN(pgn, 1, 255, [0,0,0x12,0x34,0xA5,last,255,255], 1, false);
+  j1939RenderDM();
+  return [...document.querySelectorAll('#j1939-dm a')].map(a => new URL(a.href).search);
+});
+if (dmLinks.length !== 2) fail(where, 'expected DM1 and DM2 links');
+for (const [i, query] of dmLinks.entries()) {
+  await page.goto(url('explainers/dtc.html') + query);
+  const result = await page.$eval('#results', el => el.textContent);
+  if (!result.includes(i ? '12 34 A5 03' : '12 34 A5 83')) fail(where, 'record changed ' + query);
+}
+
 where = 'standalone DTC decoder';
 await load('explainers/dtc.html');
 for (const issue of await page.evaluate(() => {

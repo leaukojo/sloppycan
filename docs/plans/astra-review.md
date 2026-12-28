@@ -702,3 +702,33 @@ explainers have had a first pass. Prioritize concrete inconsistencies at
 module boundaries, including matching the standalone decoder to J1939 DM
 record lengths and links. That comparison remains unverified. Human review
 of teaching pages and physical interoperability are outside this pass.
+
+## Diagnostic request palette and J1939 links after `f0bad96`
+
+- ReadDTCInformation now shares ordered field definitions with the request
+  decoder. The default stays `19 02 FF`. For `06`, enter a three-byte DTC
+  before either button can send. With DTC `01 33 04` and record `31`, both
+  buttons produce `19 06 01 33 04 31`. Severity and status have separate
+  inputs (`19 07 80 04`). Supported-DTC queries stop at `19 0A`.
+- The shared palette rejects malformed hex before calling the send callback.
+  Hidden inputs contribute neither bytes nor errors. Only the 0x19 fields
+  gained width requirements. Demo reports unsupported subfunctions with
+  `7F 19 12` and wrong lengths for implemented requests with `7F 19 13`.
+- DM1/DM2 links reconstructed the last byte from the occurrence count,
+  dropping bit 7. Use the original record. Chromium followed both links
+  and displayed `12 34 A5 83` and `12 34 A5 03` intact.
+- Focused Chromium checks exercised all 17 choices, both send buttons with a mock
+  callback, previews, invalid edits, decoder lengths and Demo
+  replies. JavaScript syntax, static checks and six relay tests passed.
+  The full Chromium smoke suite passed on loopback with the same favicon
+  exception as above and unchanged golden frames.
+
+**Next priority — incomplete DM messages can look like fault clearance.**
+In local Chromium, dispatching synthetic DM1 `00 00 12 34 A5 83 FF FF`
+then `00 00 12 34 A5` from the same source changed one fault to a green
+“No active faults”. The second payload ends inside the first record.
+Trace `j1939DecodeDTCs` through `j1939DispatchPGN` and `j1939RenderDM`.
+Distinguish missing data from an explicit empty record and normal frame
+padding. Check truncated multi-record messages, DM2 wording and consumers
+of cached state before deciding how to display the last complete report.
+This pass changed only the fault links and raw record rendering in J1939.

@@ -3182,14 +3182,14 @@ function demoUdsResponse(req) {
       const sf = req[1];
       if (sf === 0x01 || sf === 0x02 || sf === 0x07) {
         const severity = sf === 0x07;
-        if (req.length < (severity ? 4 : 3)) return [0x7F, 0x19, 0x13];
+        if (req.length !== (severity ? 4 : 3)) return [0x7F, 0x19, 0x13];
         const mask = req[severity ? 3 : 2];
         const records = [[0x01,0x33,0x04,0x2F], [0x04,0x20,0x00,0x08]]; // P0133, P0420
         // Both synthetic faults have severity 0x20.
         const matches = records.filter(r => (r[3] & mask) && (!severity || (req[2] & 0x20)));
         return sf === 0x02 ? [0x59, sf, 0xFF, ...matches.flat()] : [0x59, sf, 0xFF, 0x01, 0, matches.length];
       }
-      return [0x59, sf ?? 0x02, 0xFF];
+      return [0x7F, 0x19, sf == null ? 0x13 : 0x12];
     }
     case 0x22: return [0x62, req[1] ?? 0xF1, req[2] ?? 0x84, ...ascii('SLOPPYCAN0DEMO')]; // ReadDataByIdentifier
     case 0x27: { // SecurityAccess: odd level = requestSeed (returns seed), even = sendKey
@@ -4231,7 +4231,7 @@ function isotpSetProtoMode(mode) {
 // where params are {kind:'select',map,def} or {kind:'hex',label,def}. Every send stuffs
 // #isotpInput + calls isotpSend(), so it's logged like a manual send (mirrors obdSend).
 
-// Parse a hex string (spaced or packed, 1-2 digits per byte) like isotpSend does.
+// Parse a hex string (space or comma separated, 1-2 digits per byte) like isotpSend does.
 function svcParseHex(s) {
   return s.trim().split(/[\s,]+/).filter(Boolean).map(t => {
     if (!/^[0-9A-Fa-f]{1,2}$/.test(t)) return NaN;
@@ -4257,7 +4257,7 @@ function buildSvcPalette(containerId, palette, sendFn) {
       pal.appendChild(b);
       return;
     }
-    // Split button: face (sends defaults) + caret (opens param panel).
+    // Split button: face (sends current values) + caret (opens param panel).
     const wrap = document.createElement('span');
     wrap.className = 'svc-split';
     const face = document.createElement('button');
@@ -4290,22 +4290,38 @@ function buildSvcPalette(containerId, palette, sendFn) {
       row.appendChild(lab); row.appendChild(input);
       panel.appendChild(row);
     });
-    // Hidden (conditionally-visible) params contribute no bytes.
-    const assemble = () => [entry.sid, ...els.flatMap(({p,el,row}) =>
-      row.style.display === 'none' ? [] : svcParamBytes(p, el))];
-    // Some params (e.g. SecurityAccess key, LinkControl baudrate record) appear only
-    // for certain sibling values - recompute their visibility on any change.
-    const refreshVis = () => {
-      els.forEach(({ p, row }) => { if (p.visibleWhen) row.style.display = p.visibleWhen(els) ? '' : 'none'; });
-      face.title = obdHex(assemble());
-    };
-    els.forEach(({ el }) => { el.addEventListener('input', refreshVis); el.addEventListener('change', refreshVis); });
-    refreshVis();
-    face.title = obdHex(assemble());
-    face.onclick = () => sendFn(assemble());
     const send = document.createElement('button');
     send.className = 'obd-btn'; send.textContent = 'Send';
-    send.onclick = () => { sendFn(assemble()); panel.classList.remove('open'); };
+    // Recheck visibility and values on both send paths, even after a
+    // programmatic edit that didn't fire an input event.
+    const refresh = () => {
+      const bytes = [entry.sid];
+      let error = '';
+      for (const { p, el, row } of els) {
+        const visible = !p.visibleWhen || p.visibleWhen(els);
+        row.style.display = visible ? '' : 'none';
+        el.setCustomValidity('');
+        if (!visible) continue;
+        const part = svcParamBytes(p, el);
+        if (!part.every(Number.isInteger) || (p.size && part.length !== p.size)) {
+          const hint = p.size ? `expected ${p.size} hex byte${p.size === 1 ? '' : 's'}` : 'invalid hex byte';
+          el.setCustomValidity(hint);
+          error ||= `${p.label || 'Sub-function'}: ${hint}`;
+        }
+        bytes.push(...part);
+      }
+      face.title = send.title = error || obdHex(bytes);
+      face.disabled = send.disabled = !!error;
+      return error ? null : bytes;
+    };
+    els.forEach(({ el }) => { el.addEventListener('input', refresh); el.addEventListener('change', refresh); });
+    refresh();
+    face.onclick = send.onclick = () => {
+      const bytes = refresh();
+      if (!bytes) return;
+      sendFn(bytes);
+      panel.classList.remove('open');
+    };
     panel.appendChild(send);
     const caret = document.createElement('button');
     caret.className = 'svc-caret'; caret.textContent = '▾';
@@ -4357,7 +4373,12 @@ const UDS_PALETTE = [
   { label:'DiagnosticSessionControl', sid:0x10, params:[{kind:'select', map:UDS_SESSION, def:0x03}] },
   { label:'ECUReset',                 sid:0x11, params:[{kind:'select', map:UDS_RESET, def:0x01}] },
   { label:'TesterPresent',            bytes:[0x3E,0x00] },
-  { label:'ReadDTCInformation',       sid:0x19, params:[{kind:'select', map:UDS_DTC_SF, def:0x02},{kind:'hex', label:'Status mask', def:'FF'}] },
+  { label:'ReadDTCInformation',       sid:0x19, params:[
+      {kind:'select', map:UDS_DTC_SF, def:0x02},
+      ...UDS_DTC_FIELDS.map(({label, size, sf}) => ({
+        kind:'hex', label, size, def:size === 3 ? '' : 'FF',
+        visibleWhen: els => sf.includes(Number(els[0].el.value)),
+      })) ] },
   { label:'ReadDataByIdentifier',     sid:0x22, params:[{kind:'hex', label:'DID', def:'F1 84'}] },
   { label:'ClearDiagnosticInformation', sid:0x14, params:[{kind:'hex', label:'Group', def:'FF FF FF'}] },
   { label:'SecurityAccess',           sid:0x27, params:[
