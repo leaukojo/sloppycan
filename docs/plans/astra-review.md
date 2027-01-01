@@ -969,3 +969,24 @@ whether test-runner/dependency hygiene is necessary before a release.
 No release, merge, or new protocol implementation is part of this
 closeout. Reopen the code review only for a specific reproduction,
 user-facing concern or a relevant new change.
+
+
+### Independent readiness verdict
+
+A fresh Astra review (read-only, after `567341e`) independently checked
+the Git history, selected implementation diffs, regression fixtures and
+workflow configuration. It reconciled the closeout's change counts and
+agreed that the repository is **ready for new development**, with no
+repository-wide blocker warranting another broad review. The main
+remaining engineering concern is shared mutable state across modules:
+keep new features self-contained and add focused regression coverage when
+touching connection and transmission lifecycles.
+
+Starting work is not a release decision. Pushing to `dev` automatically
+publishes the development site; run non-publishing PR checks and complete
+the bounded adapter, visual and human explainer review before doing so.
+Dependency pinning and splitting the smoke script can wait until useful.
+The independent reviewer reused the documented tests and did not rerun
+them or independently verify hosted CI, physical behaviour or visuals.
+It changed no files. This verdict is separate from the 30 substantive
+holiday campaign turns.
