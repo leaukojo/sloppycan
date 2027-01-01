@@ -114,8 +114,8 @@
     <div class="badge-paused-dot"></div> PAUSED
   </div>
   <!-- Adapter settings live in a popover anchored to Connect (#1) - opened by toggleConnectPopover() -->
-  <div class="menu-anchor">
-    <button class="btn primary" id="connectBtn" onclick="toggleConnectPopover()" title="Pick your adapter, then connect to the CAN hardware.">
+  <div class="menu-anchor connect-anchor">
+    <button class="btn primary" id="connectBtn" aria-controls="connectPopover" aria-expanded="false" onclick="toggleConnectPopover()" title="Pick your adapter, then connect to the CAN hardware.">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
       <span>Connect</span>
     </button>
@@ -402,12 +402,12 @@
     <div class="welcome-title">sloppyCAN</div>
     <div class="welcome-sub">Connect to a CAN bus and start learning.</div>
     <div class="welcome-tiles">
-      <button class="welcome-tile welcome-connect" onclick="toggleConnectPopover(true);flashEls('connectConfirmBtn');onboardArrowTo(this,'#connectConfirmBtn',3500)">
+      <button class="welcome-tile welcome-connect" aria-controls="connectPopover" aria-expanded="false" onclick="toggleConnectPopover(true, this);flashEls('connectConfirmBtn');onboardArrowTo(this,'#connectConfirmBtn',3500)">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
         <span>Connect CAN adapter</span>
         <span class="welcome-tile-note">SLCAN (RAMN) or candleLight</span>
       </button>
-      <button class="welcome-tile welcome-demo" onclick="startDemo()">
+      <button class="welcome-tile welcome-demo" onclick="startDemo();if(event.detail===0)document.querySelector('.view-tab.active').focus()">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polygon points="10 8 16 12 10 16 10 8"/></svg>
         <span>Demo</span>
       </button>

@@ -305,35 +305,37 @@ const TX_HEAD_HTML = `<div class="tx-grid tx-head">
 </div>`;
 function renderTxRows() {
   const body = document.getElementById('txBody');
+  // Changing format or DLC replaces the focused select along with its row.
+  const focused = body.querySelector('select:focus');
   const rows = txMessages.map(msg => {
     const maxIdLen = msg.ext ? 8 : 3;
     return `<div class="tx-row tx-grid" data-seq="${msg.seq}">
       <button class="btn" style="padding:0 7px;font-size:var(--fs-s);color:var(--red);border-color:transparent"
-        onclick="removeTxMessage(${msg.seq})" title="Remove">✕</button>
+        aria-label="Remove" onclick="removeTxMessage(${msg.seq})" title="Remove">✕</button>
       <input type="text" style="width:${msg.ext?80:50}px" maxlength="${maxIdLen}"
-        value="${escHtml(msg.id.toUpperCase().padStart(maxIdLen,'0'))}"
+        aria-label="ID (hex)" value="${escHtml(msg.id.toUpperCase().padStart(maxIdLen,'0'))}"
         oninput="txSyncField(${msg.seq},'id',this.value)"
         placeholder="${msg.ext?'00000000':'000'}">
-      <select onchange="txSetExt(${msg.seq}, this.value==='EXT')">
+      <select id="txfmt-${msg.seq}" aria-label="ID format" onchange="txSetExt(${msg.seq}, this.value==='EXT')">
         <option ${!msg.ext?'selected':''}>STD</option>
         <option ${msg.ext?'selected':''}>EXT</option>
       </select>
       <input type="checkbox" aria-label="RTR" ${msg.rtr?'checked':''} onchange="txSyncField(${msg.seq},'rtr',this.checked)">
-      <select style="width:44px" onchange="txSetDlc(${msg.seq}, parseInt(this.value))">
+      <select id="txdlc-${msg.seq}" aria-label="DLC" style="width:44px" onchange="txSetDlc(${msg.seq}, parseInt(this.value))">
         ${[0,1,2,3,4,5,6,7,8].map(n=>`<option ${msg.dlc===n?'selected':''}>${n}</option>`).join('')}
       </select>
       <input type="text" style="width:${Math.max(80, msg.dlc*27)}px" maxlength="${msg.dlc*3}"
-        value="${escHtml(msg.data)}" placeholder="hex bytes"
+        aria-label="Data (hex)" value="${escHtml(msg.data)}" placeholder="hex bytes"
         oninput="txSyncField(${msg.seq},'data',this.value)"
         class="${!msg.rtr && !txValidateData(msg) ? 'tx-data-invalid' : ''}"
         ${msg.rtr ? 'disabled' : ''}>
       <input type="number" style="width:64px;${!txValidPeriod(msg) ? 'border-color:var(--red);background:#f8717115;' : ''}" min="10" max="60000" step="10"
-        value="${escHtml(String(msg.period))}" onchange="txSetPeriod(${msg.seq}, this.valueAsNumber)">
+        aria-label="Period (ms)" value="${escHtml(String(msg.period))}" onchange="txSetPeriod(${msg.seq}, this.valueAsNumber)">
       <input type="checkbox" title="Enable - send periodically" ${msg.enabled ? 'checked' : ''}
         ${!txValidateData(msg) || !txValidPeriod(msg) ? 'disabled' : ''}
         onchange="txSetEnabled(${msg.seq}, this.checked)">
       <button class="btn" id="txonce-${msg.seq}" style="padding:0 8px;font-size:var(--fs-s);"
-        onclick="txSendOnce(this,${msg.seq})" title="Send once" ${!txValidateData(msg) ? 'disabled' : ''}>
+        aria-label="Send once" onclick="txSendOnce(this,${msg.seq})" title="Send once" ${!txValidateData(msg) ? 'disabled' : ''}>
         ▶
       </button>
       <span class="tx-status ${msg.enabled ? (txSuspended ? 'paused' : 'running') : 'stopped'}" id="txstat-${msg.seq}">
@@ -346,6 +348,7 @@ function renderTxRows() {
   }).join('');
   body.innerHTML = rows ? TX_HEAD_HTML + rows
     : '<div style="padding:8px 16px;font-size:var(--fs-m);color:var(--text2);font-family:var(--sans)">No messages. Click Add to create one.</div>';
+  if (focused) document.getElementById(focused.id)?.focus();
   updateTxIndicator();
   renderTxModuleRows();
 }
@@ -5310,28 +5313,37 @@ function toggleDropdown(menuId, btnId, open) {
 
 // Connect popover - holds all adapter settings + a confirm Connect button (#1).
 // Anchored to the header Connect button; outside-click closes (same pattern as the menus above).
-function toggleConnectPopover(forceOpen) {
+let connectOpener = null;
+function toggleConnectPopover(forceOpen, opener = _el('connectBtn')) {
   const panel = _el('connectPopover');
-  if (!panel) return;
-  const wasOpen = panel.style.display !== 'none';
-  const open = forceOpen === true ? true : !wasOpen;
-  panel.style.display = open ? 'flex' : 'none';
-  // Only wire the outside-click closer on a genuine closed→open transition (no stacking).
-  // The header Connect button and the welcome's Connect tile are exempt so
-  // clicking them again keeps the popover open rather than toggling it shut.
-  if (open && !wasOpen) {
-    setTimeout(() => {
-      const close = (e) => {
-        if (!panel.contains(e.target) && !e.target.closest('#connectBtn') && !e.target.closest('.welcome-connect')) {
-          panel.style.display = 'none';
-          document.removeEventListener('click', close);
-        }
-      };
-      document.addEventListener('click', close);
-    }, 0);
-  }
+  if (forceOpen !== true && panel.style.display !== 'none') return closeConnectPopover();
+  connectOpener = opener;
+  panel.style.display = 'flex';
+  _el('connectBtn').setAttribute('aria-expanded', 'true');
+  document.querySelector('.welcome-connect').setAttribute('aria-expanded', 'true');
+  document.addEventListener('click', outsideConnectPopover);
+  document.addEventListener('keydown', escapeConnectPopover);
+  // The welcome tile follows the popover in tab order.
+  if (opener.matches('.welcome-connect')) _el('adapterType').focus();
 }
-function closeConnectPopover() { const p = _el('connectPopover'); if (p) p.style.display = 'none'; }
+function outsideConnectPopover(e) {
+  if (!e.target.closest('#connectPopover, #connectBtn, .welcome-connect')) closeConnectPopover();
+}
+function escapeConnectPopover(e) {
+  if (e.key !== 'Escape' || e._scEscHandled) return;
+  e._scEscHandled = true;
+  const opener = connectOpener;
+  closeConnectPopover();
+  opener.focus();
+}
+function closeConnectPopover() {
+  _el('connectPopover').style.display = 'none';
+  _el('connectBtn').setAttribute('aria-expanded', 'false');
+  document.querySelector('.welcome-connect').setAttribute('aria-expanded', 'false');
+  connectOpener = null;
+  document.removeEventListener('click', outsideConnectPopover);
+  document.removeEventListener('keydown', escapeConnectPopover);
+}
 function normalizeSocketTunnelUrl(raw) {
   let v = String(raw || '').trim();
   if (!v) throw new Error('Socket tunnel URL is required');

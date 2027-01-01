@@ -1,7 +1,9 @@
 // Headless-Chrome smoke test: the pages load clean, every module self-test passes (fresh and
 // after demo traffic), each demo base traffic runs, and telemetry reaches the frame table.
 //
-//   npm install --no-save --no-package-lock puppeteer
+//   npm install --no-save --no-package-lock puppeteer  (Node 24 in CI)
+// If the Chrome download is unavailable, set PUPPETEER_EXECUTABLE_PATH to local Chrome/Chromium.
+// The browser must allow local file URLs.
 //   node .github/scripts/smoke.mjs [repo-root] [--update-golden]
 //
 // repo-root defaults to the checkout this script lives in; pass a copy to prove a check fails.
@@ -190,6 +192,16 @@ for (const issue of await page.evaluate(async () => {
   if (sent.join() !== 't001101,t003104') issues.push('replayed old bridge frames: ' + sent);
   return issues;
 })) fail(where, issue);
+
+where = 'welcome keyboard navigation';
+await load('index.html');
+await page.focus('.welcome-connect');
+await page.keyboard.press('Enter');
+if (!await page.$('#adapterType:focus')) fail(where, 'Connect skipped adapter settings');
+await page.keyboard.press('Escape');
+if (!await page.$('.welcome-connect:focus[aria-expanded="false"]') ||
+    await page.$eval('#connectPopover', el => el.offsetWidth !== 0))
+  fail(where, 'Escape did not dismiss settings and restore focus');
 
 where = 'script link reconnect';
 await load('index.html');
@@ -2262,6 +2274,19 @@ for (const issue of await page.evaluate(async () => {
 })) fail(where, issue);
 await page.reload({ waitUntil: 'load' });
 if (await page.$eval('#filterIds', el => el.value !== '789')) fail(where, 'reload lost pending edits');
+
+where = 'Demo and TX keyboard navigation';
+await page.focus('.welcome-demo');
+await page.keyboard.press('Enter');
+if (!await page.$('.view-tab.active:focus')) fail(where, 'Demo lost focus');
+for (const label of ['ID format', 'DLC']) {
+  const selector = '.tx-row select[aria-label="' + label + '"]';
+  await page.focus(selector);
+  const before = await page.$eval(selector, el => el.selectedIndex);
+  await page.keyboard.press(before ? 'ArrowUp' : 'ArrowDown');
+  if (!await page.$(selector + ':focus') || await page.$eval(selector, el => el.selectedIndex) === before)
+    fail(where, label + ' did not change with focus intact');
+}
 
 await browser.close();
 
