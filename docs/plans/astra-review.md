@@ -890,3 +890,82 @@ request validation. With the reproduced restore discrepancy closed,
 another general synthetic sweep has diminishing returns. Reopen on a
 concrete reproduction or relevant change. Human review of the teaching
 pages and physical interoperability remain unverified.
+
+
+## Holiday closeout at `7ca78bf` (2027-01-01)
+
+The previous pause recommendation stands. A final scoped usability and
+clean-environment pass was performed after the above review:
+
+- `a16296c`: Connect and Demo keyboard focus, Escape and focus restoration,
+  TX input names and focus through redraws, welcome-note contrast and narrow
+  viewport overflow. Two new keyboard browser scenarios exercise the real
+  controls. Reported checks covered ten widths from 320 to 1280 px, both
+  keyboard paths, unchanged frame goldens, static/syntax checks, six relay
+  tests and the full local Chromium smoke suite.
+- `7ca78bf`: use Node 24 for the smoke job because the Puppeteer version
+  installed in the clean environment requires at least Node 22.12. The
+  managed environment's browser download did not provide a usable Chrome
+  executable despite reporting success. Local Chromium and loopback HTTP
+  were used because the managed browser blocks file URLs, with the existing
+  favicon exception. The review branch has no hosted push workflow run at
+  this checkpoint. The transient Demo contrast finding (~4.3:1) awaits
+  visual review, rather than changing the palette without it.
+
+### Accounting and evidence
+
+- Ten separate cloud chats; 31 distinct recorded turn IDs, 30 with
+  substantive results and one interrupted diagnostic-truncation attempt
+  subsequently resumed. The visible message/turn intervals total roughly
+  113 minutes for the substantive turns; this is elapsed recorded time,
+  not token consumption or measured compute cost.
+- Comparing `0b797eb` with the pre-closeout tip `7ca78bf`, GitHub reports
+  32 commits, 32 changed files, 4,851 insertions and 2,338 deletions.
+  This is a branch comparison, not a count of bugs or independent changes.
+  Fifteen JavaScript module files changed; eleven banner-marked explainers
+  changed, with 411 net lines removed across those pages. The smoke script
+  grew by 1,605 net lines, and the review journal by 892 lines.
+- All five planned module groups had a first pass, and the eleven marked
+  explainers were revised. That does not establish exhaustive line or
+  protocol coverage. The human-review banners and frame goldens are
+  unchanged. The generated contract and `dev` remain at their previous
+  state. No physical hardware or live tunnel testing was performed.
+
+### Critical assessment and return checklist
+
+**High-value results.** Negative controls with held promises uncovered
+stale or overlapping transmissions, and error-path fixtures uncovered false
+success, fabricated decoded values, stale fault state and unintended
+broadcast selection. These are material reliability issues, not purely
+cosmetic changes. The successive reconnect and transaction passes exposed
+shared-lock and ownership gaps that the first application-queue fixtures
+had missed; these follow-ups justified their effort. The diagnostic and
+workspace fixes also have concrete before/after reproductions. The
+educational rewrite corrected inaccurate examples and descriptions, but
+its readability still needs human judgement.
+
+**Limits and debt.** A passed synthetic suite proves the exercised
+behaviour, not reliable real-device timing, interoperability, exhaustive
+coverage, or correctness of every protocol assumption. A write already
+submitted to an adapter cannot be recalled by local cancellation. The
+additional smoke coverage is valuable, but growing a single sequential
+script increases future maintenance and test isolation costs; split or
+reuse fixtures when that becomes a real impediment, not as an automatic
+refactor. Repeated broad sweeps would now have diminishing returns without
+a concrete reproduction. The CI installation is still unpinned and has no
+lockfile, so the Node change fixes a demonstrated compatibility issue
+rather than establishing fully reproducible dependency resolution.
+Reported local regression counts and code changes were reconciled against
+the journal and remote diff for this closeout; no tests were rerun solely
+for the accounting.
+
+**Before merging or publishing:** review the eleven revised explainers,
+run the hosted CI on the review changes without publishing, and perform
+a bounded real-adapter/manual UI validation in an appropriate isolated
+test environment. Check keyboard and narrow layouts visually, and
+validate lifecycle/error handling with the actual supported adapters;
+do not assume synthetic success proves real transport timing. Decide
+whether test-runner/dependency hygiene is necessary before a release.
+No release, merge, or new protocol implementation is part of this
+closeout. Reopen the code review only for a specific reproduction,
+user-facing concern or a relevant new change.
